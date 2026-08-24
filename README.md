@@ -13,6 +13,7 @@ A local desktop app for browsing, tagging, and organizing STL files — built wi
 - **Sort**: newest / oldest / name / size (default: newest first)
 - **Open in slicer**: right-click one or more models → **Open in Bambu Studio** or **Open in PrusaSlicer** (one launch with all selected files)
 - **OS drag-out**: drag model cards out of the window onto Bambu, Finder, or other apps; in-app drag to lists/tags/folders still works inside the window
+- **Open With / STL handler**: OS can open `.stl` files with STL Library; files are **copied** into the library root (auto-renamed on clash). If no library folder is set, the app prompts first. Requires a **packaged** build for file-association registration; single-instance forwards opens into the running app
 - Create folder with items: right-click selection → create a sibling folder and move the files into it
 - All metadata and thumbnails stored locally (IndexedDB)
 
@@ -63,6 +64,10 @@ Installers are written to `src-tauri/target/release/bundle/`:
 - **Linux**: `.deb`, `.rpm`, or `.AppImage`
 - **macOS**: `.dmg` / `.app` (when built on macOS)
 - **Windows**: `.msi` / `.exe` (when built on Windows)
+
+### File association
+
+`.stl` Open With registration comes from `bundle.fileAssociations` and applies after you **rebuild and install** a packaged app. During `tauri dev`, associations are not registered by the OS; you can still exercise imports by invoking `import_opened_stls` with absolute paths. On macOS, use **Open With → Other / Always** once if the system does not yet list STL Library as a default handler.
 
 ## Project layout
 
