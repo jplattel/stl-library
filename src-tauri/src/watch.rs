@@ -76,7 +76,7 @@ fn relative_from_library(library: &Path, dest: &Path) -> Result<String, String> 
         .map_err(|_| "Destination outside library".to_string())
 }
 
-fn unique_dest(dest_dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique_dest(dest_dir: &Path, name: &str) -> PathBuf {
     let dest = dest_dir.join(name);
     if !dest.exists() {
         return dest;

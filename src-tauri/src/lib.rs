@@ -1,4 +1,5 @@
 mod convert_3mf;
+mod open_import;
 mod watch;
 
 use serde::Serialize;
