@@ -13,8 +13,38 @@ A local desktop app for browsing, tagging, and organizing STL files — built wi
 - **Sort**: newest / oldest / name / size (default: newest first)
 - **Open in slicer**: right-click one or more models → **Open in Bambu Studio** or **Open in PrusaSlicer** (one launch with all selected files)
 - **OS drag-out**: drag model cards out of the window onto Bambu, Finder, or other apps; in-app drag to lists/tags/folders still works inside the window
+- **Open With / STL handler**: OS can open `.stl` files with STL Library (see below)
 - Create folder with items: right-click selection → create a sibling folder and move the files into it
 - All metadata and thumbnails stored locally (IndexedDB)
+
+## Open With / STL file handler
+
+Use STL Library from Finder, Explorer, or other apps via **Open With** (or as the default `.stl` handler after a packaged install).
+
+| Behavior | Detail |
+|----------|--------|
+| Copy, don’t move | The source file stays where it is; a copy lands in the **library root** |
+| Name clash | Existing `model.stl` is kept; the new file becomes `model (1).stl`, etc. |
+| No library yet | App prompts **Choose STL folder**, then imports |
+| Already running | Single-instance forwards the path into the open window (no second app) |
+| Feedback | Same toast + focus/select as folder-watch imports |
+| Scope (v1) | `.stl` only — not `.3mf`, window drag-drop, or an in-app Import menu |
+
+**Packaged build required** for OS file-association registration (`bundle.fileAssociations`). After `npm run tauri build` and installing the app:
+
+- **macOS**: right-click an `.stl` → Open With → STL Library (use **Always** if you want it as the default)
+- **Windows / Linux**: Open With / default apps for `.stl` after install
+
+During `tauri dev`, the OS usually does **not** register associations. You can still smoke-test the import path from the webview console:
+
+```js
+await window.__TAURI__.core.invoke('import_opened_stls', {
+  paths: ['/absolute/path/to/test.stl'],
+  library: '/absolute/path/to/your/library',
+});
+```
+
+Design: `docs/plans/2026-08-24-stl-open-with-file-handler-design.md`
 
 ## Development
 
@@ -69,8 +99,10 @@ Installers are written to `src-tauri/target/release/bundle/`:
 | Path | Purpose |
 |------|---------|
 | `index.html` | App shell (HTML + CSS) |
-| `src/main.js` | Frontend logic |
+| `src/main.js` | Frontend logic (including Open With handling) |
 | `src-tauri/` | Rust backend (folder scan, file read, native dialogs) |
+| `src-tauri/src/open_import.rs` | Open With copy helpers + `import_opened_stls` |
+| `src-tauri/tauri.conf.json` | Bundle config including `.stl` `fileAssociations` |
 
 ## Browser mode
 

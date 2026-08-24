@@ -3387,6 +3387,74 @@ if (isTauri) {
       }
     }
 
+    let handlingOpenPaths = false;
+    const queuedOpenPaths = [];
+    const recentOpenKeys = new Set();
+
+    async function ensureLibraryForOpen() {
+      if (rootPath && (await invoke('folder_exists', { path: rootPath }))) {
+        return rootPath;
+      }
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: 'Choose STL folder',
+      });
+      if (!selected) {
+        alert('Choose a library folder to import opened STLs.');
+        return null;
+      }
+      rootPath = selected;
+      rootHandle = null;
+      await saveRootPath(rootPath);
+      setFolderDisplay(folderLabel(), rootPath);
+      emptyState.innerHTML = INITIAL_EMPTY_HTML;
+      $('pickFolderBtn2').onclick = pickFolder;
+      rescanBtn.disabled = false;
+      await scanAndRender();
+      await restartWatchIfEnabled();
+      return rootPath;
+    }
+
+    async function handleOpenWithPaths(paths) {
+      const list = [...new Set((paths || []).filter(Boolean))].filter((p) => {
+        if (recentOpenKeys.has(p)) return false;
+        recentOpenKeys.add(p);
+        setTimeout(() => recentOpenKeys.delete(p), 8000);
+        return true;
+      });
+      if (!list.length) return;
+      if (handlingOpenPaths) {
+        queuedOpenPaths.push(...list);
+        return;
+      }
+      handlingOpenPaths = true;
+      try {
+        const library = await ensureLibraryForOpen();
+        if (!library) return;
+        await invoke('import_opened_stls', { paths: list, library });
+      } catch (err) {
+        console.error(err);
+        alert(typeof err === 'string' ? err : (err?.message || 'Could not import opened STL.'));
+      } finally {
+        handlingOpenPaths = false;
+        if (queuedOpenPaths.length) {
+          const next = queuedOpenPaths.splice(0, queuedOpenPaths.length);
+          await handleOpenWithPaths(next);
+        }
+      }
+    }
+
+    async function initOpenWithHandler() {
+      if (!isTauri) return;
+      const { listen } = await import('@tauri-apps/api/event');
+      await listen('stl-open-request', (event) => {
+        handleOpenWithPaths(event.payload?.paths || []);
+      });
+      const pending = await invoke('take_pending_open_paths');
+      await handleOpenWithPaths(pending);
+    }
+
     // ── Modal detail view ─────────────────────────────────────────────────
     function stopModalAnim() {
       if (modalAnimId) cancelAnimationFrame(modalAnimId);
@@ -4110,6 +4178,7 @@ if (isTauri) {
         setAppLoading('Restoring folder…');
         await tryRestoreFolder();
         await initFolderWatch();
+        await initOpenWithHandler();
       } catch (err) {
         console.error('Startup failed:', err);
         const text = $('appLoadingText');

@@ -1,4 +1,5 @@
 mod convert_3mf;
+mod open_import;
 mod watch;
 
 use serde::Serialize;
@@ -6,9 +7,40 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager};
 use watch::{
     get_folder_watch_status, start_folder_watch, stop_folder_watch, SharedWatchState, WatchState,
 };
+
+#[derive(Default)]
+struct PendingOpenPaths(Mutex<Vec<String>>);
+
+fn push_pending_opens(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let strings: Vec<String> = paths
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if let Some(state) = app.try_state::<PendingOpenPaths>() {
+        let mut guard = state.0.lock().unwrap();
+        guard.extend(strings.iter().cloned());
+    }
+    let _ = app.emit(
+        "stl-open-request",
+        serde_json::json!({ "paths": strings }),
+    );
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+fn take_pending_open_paths(state: tauri::State<'_, PendingOpenPaths>) -> Vec<String> {
+    let mut guard = state.0.lock().unwrap();
+    std::mem::take(&mut *guard)
+}
 
 #[derive(Serialize)]
 struct StlFile {
@@ -745,11 +777,27 @@ fn list_library_folders(root: String) -> Result<Vec<String>, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_drag::init())
-        .manage(Arc::new(Mutex::new(WatchState::default())) as SharedWatchState)
+        .manage(PendingOpenPaths::default())
+        .manage(Arc::new(Mutex::new(WatchState::default())) as SharedWatchState);
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            let paths = open_import::collect_stl_args(&argv);
+            push_pending_opens(&app, paths);
+        }));
+    }
+
+    builder
+        .setup(|app| {
+            let paths = open_import::collect_stl_args(&std::env::args().collect::<Vec<_>>());
+            push_pending_opens(&app.handle(), paths);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan_stl_folder,
             read_stl_file,
@@ -766,7 +814,9 @@ pub fn run() {
             start_folder_watch,
             stop_folder_watch,
             get_folder_watch_status,
-            absolute_paths_for_drag
+            absolute_paths_for_drag,
+            open_import::import_opened_stls,
+            take_pending_open_paths,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
