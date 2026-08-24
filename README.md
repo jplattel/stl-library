@@ -1,3 +1,5 @@
+![STL Library - logo](https://files.jplattel.nl/2026/08/vh8Wkg.png)
+
 # STL Library
 
 A local desktop app for browsing, tagging, and organizing STL files — built with Tauri + Vite + Three.js.
@@ -17,18 +19,22 @@ A local desktop app for browsing, tagging, and organizing STL files — built wi
 - Create folder with items: right-click selection → create a sibling folder and move the files into it
 - All metadata and thumbnails stored locally (IndexedDB)
 
+
+
 ## Open With / STL file handler
 
 Use STL Library from Finder, Explorer, or other apps via **Open With** (or as the default `.stl` handler after a packaged install).
 
-| Behavior | Detail |
-|----------|--------|
-| Copy, don’t move | The source file stays where it is; a copy lands in the **library root** |
-| Name clash | Existing `model.stl` is kept; the new file becomes `model (1).stl`, etc. |
-| No library yet | App prompts **Choose STL folder**, then imports |
-| Already running | Single-instance forwards the path into the open window (no second app) |
-| Feedback | Same toast + focus/select as folder-watch imports |
-| Scope (v1) | `.stl` only — not `.3mf`, window drag-drop, or an in-app Import menu |
+
+| Behavior         | Detail                                                                   |
+| ---------------- | ------------------------------------------------------------------------ |
+| Copy, don’t move | The source file stays where it is; a copy lands in the **library root**  |
+| Name clash       | Existing `model.stl` is kept; the new file becomes `model (1).stl`, etc. |
+| No library yet   | App prompts **Choose STL folder**, then imports                          |
+| Already running  | Single-instance forwards the path into the open window (no second app)   |
+| Feedback         | Same toast + focus/select as folder-watch imports                        |
+| Scope (v1)       | `.stl` only — not `.3mf`, window drag-drop, or an in-app Import menu     |
+
 
 **Packaged build required** for OS file-association registration (`bundle.fileAssociations`). After `npm run tauri build` and installing the app:
 
@@ -55,14 +61,14 @@ npm install
 npm run tauri dev
 ```
 
-Always run `npm install` on the machine you develop on. **Do not sync `node_modules` via Dropbox** between Linux and macOS — the Tauri CLI ships platform-native binaries.
+Always run `npm install` on the machine you develop on. **Do not sync** `node_modules` **via Dropbox** between Linux and macOS — the Tauri CLI ships platform-native binaries.
 
 ### “Cannot find native binding” / missing `@tauri-apps/cli-darwin-arm64`
 
 Your Mac is using a Linux-built `node_modules` (often Dropbox-synced). Fix **on the Mac**:
 
 ```bash
-cd ~/Dropbox/2Projects/stl-management
+cd stl-library
 
 # 1) Stop Dropbox from re-syncing Linux binaries over the fix (recommended):
 #    Dropbox menu → Preferences → Sync → Selective Sync
@@ -82,43 +88,3 @@ npm install @tauri-apps/cli-darwin-arm64 --save-optional
 npm run tauri dev
 ```
 
-## Build
-
-```bash
-npm run tauri build
-```
-
-Installers are written to `src-tauri/target/release/bundle/`:
-
-- **Linux**: `.deb`, `.rpm`, or `.AppImage`
-- **macOS**: `.dmg` / `.app` (when built on macOS)
-- **Windows**: `.msi` / `.exe` (when built on Windows)
-
-### macOS via GitHub Actions
-
-Workflow: `.github/workflows/build-macos.yml`
-
-- **Push / PR to `main`**: builds Apple Silicon (`aarch64-apple-darwin`) and uploads `.dmg` / `.app` as workflow artifacts.
-- **Manual run**: Actions → **Build macOS** → **Run workflow** (optional `universal-apple-darwin` target).
-- **Version tag** (`v0.1.0` or `app-v0.1.0`): builds a **universal** macOS binary and creates a **draft** GitHub Release.
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-If tag releases fail with “Resource not accessible by integration”, enable **Workflow permissions → Read and write** in the repository settings. For signed/notarized builds, add Apple Developer secrets listed in the workflow file.
-
-## Project layout
-
-| Path | Purpose |
-|------|---------|
-| `index.html` | App shell (HTML + CSS) |
-| `src/main.js` | Frontend logic (including Open With handling) |
-| `src-tauri/` | Rust backend (folder scan, file read, native dialogs) |
-| `src-tauri/src/open_import.rs` | Open With copy helpers + `import_opened_stls` |
-| `src-tauri/tauri.conf.json` | Bundle config including `.stl` `fileAssociations` |
-
-## Browser mode
-
-The app still works as a standalone HTML file in Chrome/Edge (File System Access API). In the Tauri app, folder picking uses native dialogs and Rust file I/O instead.

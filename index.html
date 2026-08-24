@@ -281,14 +281,13 @@
       app-region: no-drag;
     }
 
-    header h1 {
-      font-size: 1.15rem;
-      font-weight: 600;
-      letter-spacing: -0.02em;
+    .header-logo {
+      height: 1.75rem;
+      width: auto;
       flex-shrink: 0;
+      display: block;
+      object-fit: contain;
     }
-
-    header h1 span { color: var(--accent); }
 
     button, .btn {
       background: var(--surface2);
@@ -2150,7 +2149,7 @@
       <button type="button" class="stoplight maximize" id="winMaximize" aria-label="Maximize"></button>
     </div>
     <div class="titlebar-main" id="titlebarMain">
-      <h1><span>STL</span> Library</h1>
+      <img class="header-logo" src="/assets/logo-transparent-horizontal.png" alt="STL Library" width="70" height="28" />
       <span class="folder-path" id="folderPath" title="">No folder selected</span>
     </div>
     <div class="header-actions">
