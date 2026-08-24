@@ -166,28 +166,110 @@
       flex-shrink: 0;
     }
 
-    #startNextPrintBtn {
+    .split-btn {
+      display: inline-flex;
+      align-items: stretch;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .split-btn #startNextPrintBtn,
+    .split-btn .split-btn-chevron {
+      font-weight: 600;
+      white-space: nowrap;
+      border-radius: 0;
+    }
+
+    .split-btn #startNextPrintBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      border-top-left-radius: 8px;
+      border-bottom-left-radius: 8px;
+    }
+
+    .split-btn .split-btn-chevron {
+      padding: 0.45rem 0.55rem;
+      border-top-right-radius: 8px;
+      border-bottom-right-radius: 8px;
+      border-left: none;
+      min-width: 2rem;
+    }
+
+    .split-btn-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 1.15rem;
+      height: 1.15rem;
+      padding: 0 0.2rem;
+      border-radius: 4px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      line-height: 1;
+      background: color-mix(in srgb, currentColor 22%, transparent);
+    }
+
+    /* Bambu (green) */
+    .split-btn[data-slicer="bambu"] #startNextPrintBtn,
+    .split-btn[data-slicer="bambu"] .split-btn-chevron {
       background: color-mix(in srgb, #8bc45a 22%, var(--surface2));
       border-color: #6a9a40;
       color: #c8e8a0;
-      font-weight: 600;
-      white-space: nowrap;
     }
 
-    #startNextPrintBtn:hover:not(:disabled) {
+    .split-btn[data-slicer="bambu"] .split-btn-chevron {
+      border-left: 1px solid color-mix(in srgb, #6a9a40 70%, transparent);
+    }
+
+    .split-btn[data-slicer="bambu"] #startNextPrintBtn:hover:not(:disabled),
+    .split-btn[data-slicer="bambu"] .split-btn-chevron:hover:not(:disabled) {
       background: color-mix(in srgb, #8bc45a 34%, var(--surface2));
       border-color: #8bc45a;
     }
 
-    [data-theme="light"] #startNextPrintBtn {
+    /* Prusa (orange/amber) */
+    .split-btn[data-slicer="prusa"] #startNextPrintBtn,
+    .split-btn[data-slicer="prusa"] .split-btn-chevron {
+      background: color-mix(in srgb, #e09a3e 22%, var(--surface2));
+      border-color: #c07820;
+      color: #f0c888;
+    }
+
+    .split-btn[data-slicer="prusa"] .split-btn-chevron {
+      border-left: 1px solid color-mix(in srgb, #c07820 70%, transparent);
+    }
+
+    .split-btn[data-slicer="prusa"] #startNextPrintBtn:hover:not(:disabled),
+    .split-btn[data-slicer="prusa"] .split-btn-chevron:hover:not(:disabled) {
+      background: color-mix(in srgb, #e09a3e 34%, var(--surface2));
+      border-color: #e09a3e;
+    }
+
+    [data-theme="light"] .split-btn[data-slicer="bambu"] #startNextPrintBtn,
+    [data-theme="light"] .split-btn[data-slicer="bambu"] .split-btn-chevron {
       background: #edf4e4;
       border-color: #8ab85a;
       color: #3a6020;
     }
 
-    [data-theme="light"] #startNextPrintBtn:hover:not(:disabled) {
+    [data-theme="light"] .split-btn[data-slicer="bambu"] #startNextPrintBtn:hover:not(:disabled),
+    [data-theme="light"] .split-btn[data-slicer="bambu"] .split-btn-chevron:hover:not(:disabled) {
       background: #e0edd0;
       border-color: #6a9a40;
+    }
+
+    [data-theme="light"] .split-btn[data-slicer="prusa"] #startNextPrintBtn,
+    [data-theme="light"] .split-btn[data-slicer="prusa"] .split-btn-chevron {
+      background: #f8efe0;
+      border-color: #d4923a;
+      color: #8a4e10;
+    }
+
+    [data-theme="light"] .split-btn[data-slicer="prusa"] #startNextPrintBtn:hover:not(:disabled),
+    [data-theme="light"] .split-btn[data-slicer="prusa"] .split-btn-chevron:hover:not(:disabled) {
+      background: #f0e0c4;
+      border-color: #c07820;
     }
 
     body.tauri .header-actions,
@@ -645,6 +727,29 @@
     .modal-actions button.bambu-action:hover {
       background: #1a3530;
       border-color: #00c84b;
+    }
+
+    .modal-actions button.prusa-action {
+      background: color-mix(in srgb, #e09a3e 18%, var(--surface2));
+      border-color: #c07820;
+      color: #f0c888;
+      font-weight: 600;
+    }
+
+    .modal-actions button.prusa-action:hover {
+      background: color-mix(in srgb, #e09a3e 30%, var(--surface2));
+      border-color: #e09a3e;
+    }
+
+    [data-theme="light"] .modal-actions button.prusa-action {
+      background: #f8efe0;
+      border-color: #d4923a;
+      color: #8a4e10;
+    }
+
+    [data-theme="light"] .modal-actions button.prusa-action:hover {
+      background: #f0e0c4;
+      border-color: #c07820;
     }
 
     .tag-chip.todo-tag, .card-tags span.todo-tag {
@@ -2039,7 +2144,13 @@
       <span class="folder-path" id="folderPath" title="">No folder selected</span>
     </div>
     <div class="header-actions">
-      <button type="button" id="startNextPrintBtn" title="Open the newest To-print model in Bambu Studio" disabled>Start next print</button>
+      <div class="split-btn" id="startNextPrintSplit" data-slicer="bambu">
+        <button type="button" id="startNextPrintBtn" title="Open the newest To-print model in Bambu Studio" disabled>
+          <span class="split-btn-badge" id="startNextPrintBadge" aria-hidden="true">B</span>
+          <span class="split-btn-label">Start next print</span>
+        </button>
+        <button type="button" class="split-btn-chevron" id="startNextPrintChevron" title="Choose slicer" aria-label="Choose slicer" aria-haspopup="menu" aria-expanded="false" disabled>▾</button>
+      </div>
       <button type="button" id="sidebarToggle" title="Toggle sidebar" aria-label="Toggle sidebar" aria-pressed="false">☰</button>
       <button type="button" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
       <button type="button" id="themeToggle" title="Toggle theme" aria-label="Toggle theme">☀</button>
@@ -2191,7 +2302,7 @@
         <div class="modal-tags" id="modalTags"></div>
         <div class="modal-actions" id="modalActions">
           <button type="button" class="bambu-action" id="modalOpenBambu" hidden>Open in Bambu Studio</button>
-          <button type="button" class="bambu-action" id="modalOpenPrusa" hidden>Open in PrusaSlicer</button>
+          <button type="button" class="prusa-action" id="modalOpenPrusa" hidden>Open in PrusaSlicer</button>
           <button type="button" class="todo-action" id="modalToggleTodo">Add to print queue</button>
           <button type="button" class="spare-action" id="modalToggleSpare">Add to spare list</button>
           <button type="button" class="done-action" id="modalMarkDone" hidden>Mark printed ✓</button>

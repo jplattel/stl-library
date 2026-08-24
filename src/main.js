@@ -24,6 +24,8 @@ if (isTauri) {
     const SIDEBAR_LAYOUT_KEY = 'sidebarLayout';
     const SIDEBAR_COLLAPSED_KEY = 'stl-library-sidebar-collapsed';
     const SORT_KEY = 'stl-library-sort';
+    const NEXT_PRINT_SLICER_KEY = 'stl-library-next-print-slicer';
+    const NEXT_PRINT_SLICERS = ['bambu', 'prusa'];
     const SORT_OPTIONS = {
       'created-desc': 'Newest first',
       'created-asc': 'Oldest first',
@@ -196,7 +198,22 @@ if (isTauri) {
       const saved = localStorage.getItem(SORT_KEY);
       return saved && SORT_OPTIONS[saved] ? saved : 'created-desc';
     })();
+    let nextPrintSlicer = normalizeNextPrintSlicer(localStorage.getItem(NEXT_PRINT_SLICER_KEY));
     let importToastTimer = null;
+
+    function normalizeNextPrintSlicer(value) {
+      return NEXT_PRINT_SLICERS.includes(value) ? value : 'bambu';
+    }
+
+    function getNextPrintSlicer() {
+      return nextPrintSlicer;
+    }
+
+    function setNextPrintSlicer(slicer) {
+      nextPrintSlicer = normalizeNextPrintSlicer(slicer);
+      localStorage.setItem(NEXT_PRINT_SLICER_KEY, nextPrintSlicer);
+      updateStartNextPrintBtn();
+    }
     /** @type {string[]} */
     let pendingImportPaths = [];
     let pendingImportFlushTimer = null;
@@ -1364,16 +1381,28 @@ if (isTauri) {
 
     function updateStartNextPrintBtn(todoCount = files.filter((f) => isTodoItem(f.id)).length) {
       const btn = $('startNextPrintBtn');
+      const wrap = $('startNextPrintSplit');
+      const badge = $('startNextPrintBadge');
+      const chevron = $('startNextPrintChevron');
       if (!btn) return;
+      const slicer = getNextPrintSlicer();
+      const slicerLabel = slicer === 'prusa' ? 'PrusaSlicer' : 'Bambu Studio';
       const canStart = isTauri && !!rootPath && todoCount > 0;
+      const canChooseSlicer = isTauri && !!rootPath;
       btn.disabled = !canStart;
+      if (chevron) chevron.disabled = !canChooseSlicer;
+      if (wrap) wrap.dataset.slicer = slicer;
+      if (badge) badge.textContent = slicer === 'prusa' ? 'P' : 'B';
       btn.title = !isTauri
         ? 'Requires the desktop app'
         : !rootPath
           ? 'Choose a library folder first'
           : todoCount === 0
             ? 'No models in To print'
-            : `Open newest of ${todoCount} To-print model${todoCount === 1 ? '' : 's'} in Bambu Studio`;
+            : `Open newest of ${todoCount} To-print model${todoCount === 1 ? '' : 's'} in ${slicerLabel}`;
+      if (chevron) {
+        chevron.title = canChooseSlicer ? 'Choose slicer' : btn.title;
+      }
     }
 
     function getNextPrintFile() {
@@ -1419,7 +1448,7 @@ if (isTauri) {
       });
     }
 
-    async function startNextPrint() {
+    async function startNextPrint(slicer = getNextPrintSlicer()) {
       if (!isTauri || !rootPath) {
         alert('Start next print is available in the desktop app with a library folder selected.');
         return;
@@ -1429,8 +1458,10 @@ if (isTauri) {
         alert('Nothing in To print. Add a model to the print queue first.');
         return;
       }
+      const chosen = normalizeNextPrintSlicer(slicer);
       await revealFileInLibrary(next.id);
-      await openInBambuStudio(next.id);
+      if (chosen === 'prusa') await openInPrusaSlicer(next.id);
+      else await openInBambuStudio(next.id);
     }
 
     function renderTagChip(tag, active) {
@@ -2035,9 +2066,9 @@ if (isTauri) {
       renderGrid();
     }
 
-    // App icon as PNG data URL — plugin needs a real image (file path or base64), not an .stl path.
-    const OS_DRAG_ICON =
-      'data:image/png;base64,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';
+    // Tiny fallback if ghost snapshot fails — plugin requires a real PNG data URL / path.
+    const OS_DRAG_ICON_FALLBACK =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
     const OS_DRAG_EDGE_PX = 8;
 
@@ -2093,7 +2124,16 @@ if (isTauri) {
         ghost.className = 'drag-ghost';
         const name = card.querySelector('.card-name')?.textContent?.trim() || 'Item';
         const isFolder = card.classList.contains('folder-card');
-        const canvases = [...card.querySelectorAll('canvas')].slice(0, 4);
+        let canvases = [];
+        if (!isFolder && ids.length > 1) {
+          for (const id of ids) {
+            const c = cardElements.get(id)?.querySelector('canvas');
+            if (c) canvases.push(c);
+            if (canvases.length >= 4) break;
+          }
+        } else {
+          canvases = [...card.querySelectorAll('canvas')].slice(0, 4);
+        }
         let previewInner = canvases.map(canvasToImgHtml).filter(Boolean).join('');
         if (!previewInner) {
           previewInner = `<div style="color:var(--muted);font-size:0.75rem">${isFolder ? 'Folder' : 'Model'}</div>`;
@@ -2104,10 +2144,11 @@ if (isTauri) {
         const meta = isFolder
           ? `${ids.length} model${ids.length !== 1 ? 's' : ''}`
           : (ids.length > 1 ? `${ids.length} selected` : 'Drop on a list or tag');
+        const multiTile = canvases.length > 1;
 
         ghost.innerHTML = `
           ${countBadge}
-          <div class="drag-ghost-preview${isFolder && canvases.length > 1 ? ' folder-preview' : ''}">${previewInner}</div>
+          <div class="drag-ghost-preview${multiTile ? ' folder-preview' : ''}">${previewInner}</div>
           <div class="drag-ghost-body">
             <div class="drag-ghost-name">${name}</div>
             <div class="drag-ghost-meta">${meta}</div>
@@ -2121,6 +2162,90 @@ if (isTauri) {
         if (!dragGhost) return;
         dragGhost.style.left = `${x}px`;
         dragGhost.style.top = `${y}px`;
+      }
+
+      /** Snapshot the in-app drag ghost (tiles + count) as a PNG data URL for OS drag. */
+      function captureDragGhostIcon() {
+        if (!dragGhost) return null;
+        try {
+          const preview = dragGhost.querySelector('.drag-ghost-preview');
+          const imgs = [...(preview?.querySelectorAll('img') || [])].filter(
+            (img) => img.complete && img.naturalWidth > 0,
+          );
+          const countText = dragGhost.querySelector('.drag-ghost-count')?.textContent?.trim() || '';
+          const size = 160;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+
+          const bg =
+            getComputedStyle(preview || dragGhost).backgroundColor ||
+            getComputedStyle(dragGhost).backgroundColor ||
+            '#1a1a1e';
+          ctx.fillStyle = bg;
+          ctx.beginPath();
+          const r = 10;
+          ctx.moveTo(r, 0);
+          ctx.arcTo(size, 0, size, size, r);
+          ctx.arcTo(size, size, 0, size, r);
+          ctx.arcTo(0, size, 0, 0, r);
+          ctx.arcTo(0, 0, size, 0, r);
+          ctx.closePath();
+          ctx.fill();
+
+          if (imgs.length > 1) {
+            const gap = 2;
+            const pad = 4;
+            const cell = (size - pad * 2 - gap) / 2;
+            imgs.slice(0, 4).forEach((img, i) => {
+              const col = i % 2;
+              const row = Math.floor(i / 2);
+              const x = pad + col * (cell + gap);
+              const y = pad + row * (cell + gap);
+              ctx.save();
+              ctx.beginPath();
+              ctx.roundRect?.(x, y, cell, cell, 4);
+              if (!ctx.roundRect) {
+                ctx.rect(x, y, cell, cell);
+              }
+              ctx.clip();
+              ctx.drawImage(img, x, y, cell, cell);
+              ctx.restore();
+            });
+          } else if (imgs[0]) {
+            ctx.drawImage(imgs[0], 0, 0, size, size);
+          } else {
+            ctx.fillStyle = getComputedStyle(dragGhost).getPropertyValue('color') || '#888';
+            ctx.font = '12px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('Model', size / 2, size / 2);
+          }
+
+          if (countText) {
+            const badgeR = 11;
+            const bx = size - badgeR - 6;
+            const by = badgeR + 6;
+            ctx.fillStyle = getComputedStyle(document.documentElement)
+              .getPropertyValue('--accent')
+              .trim() || '#3b82f6';
+            ctx.beginPath();
+            ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 11px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(countText, bx, by);
+          }
+
+          return canvas.toDataURL('image/png');
+        } catch (err) {
+          console.warn('Could not snapshot drag ghost for OS icon', err);
+          return null;
+        }
       }
 
       function endDragUi() {
@@ -2259,6 +2384,9 @@ if (isTauri) {
           return;
         }
 
+        // Snapshot tiles before tearing down the in-app ghost.
+        const icon = captureDragGhostIcon() || OS_DRAG_ICON_FALLBACK;
+
         // Commit: native drag can proceed — abandon in-app drag.
         osDragStarted = true;
         releaseOsPointer(drag);
@@ -2270,7 +2398,7 @@ if (isTauri) {
         try {
           await prepared.startDrag({
             item: prepared.absolutePaths,
-            icon: OS_DRAG_ICON,
+            icon,
           });
         } catch (err) {
           console.error('OS drag-out failed', err);
@@ -2551,6 +2679,7 @@ if (isTauri) {
 
     function hideContextMenu() {
       contextMenu.hidden = true;
+      $('startNextPrintChevron')?.setAttribute('aria-expanded', 'false');
     }
 
     function showContextMenuAt(x, y, items) {
@@ -3692,7 +3821,25 @@ if (isTauri) {
 
     $('modalOpenFolder')?.addEventListener('click', () => enterOpenFolderFromModal());
 
-    $('startNextPrintBtn').onclick = startNextPrint;
+    $('startNextPrintBtn').onclick = () => startNextPrint();
+    $('startNextPrintChevron')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.currentTarget.disabled) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      e.currentTarget.setAttribute('aria-expanded', 'true');
+      showContextMenuAt(rect.left, rect.bottom + 4, [
+        {
+          label: 'Use Bambu Studio',
+          action: () => setNextPrintSlicer('bambu'),
+        },
+        {
+          label: 'Use PrusaSlicer',
+          action: () => setNextPrintSlicer('prusa'),
+        },
+      ]);
+    });
+    updateStartNextPrintBtn();
 
     $('clearSelectionBtn').onclick = clearSelection;
     $('openSelectedBtn').onclick = () => {

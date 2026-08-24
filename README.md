@@ -7,7 +7,7 @@ A local desktop app for browsing, tagging, and organizing STL files — built wi
 - Pick a folder of STL files and browse with 3D thumbnails
 - Tag models, assign categories, and filter by folder/path
 - **Print lists**: `todo` (print queue) and `spare` (reprint when idle)
-- **Start next print**: header button opens the newest To-print model in Bambu Studio and selects it in the app
+- **Start next print**: split header button opens the newest To-print model in Bambu Studio or PrusaSlicer (chevron switches preferred slicer without launching; badge shows B/P)
 - **Duplicates**: sidebar filter for exact content matches (SHA-256) and same-name copies in different folders
 - **Folder watch**: recursively import new `.stl` / `.3mf` (convert 3MF → STL), preserve parent folders when nested, then remove them from the watch folder; click the notification/toast to focus and select imports
 - **Sort**: newest / oldest / name / size (default: newest first)
