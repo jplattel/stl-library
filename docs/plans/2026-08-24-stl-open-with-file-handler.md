@@ -1,5 +1,7 @@
 # STL Open With / file handler Implementation Plan
 
+**Status:** Implemented (Tasks 1–7). Automated: `cargo test` 20/20. Remaining: manual packaged Open With checklist on a real OS install.
+
 > **REQUIRED SUB-SKILL:** Use the executing-plans skill to implement this plan task-by-task.
 
 **Goal:** Register STL Library as an OS `.stl` Open With handler that copies opened files into the library root (auto-rename on clash), prompting for a library folder when none is set, and forwarding opens into a single running instance.

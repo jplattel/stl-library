@@ -2,6 +2,8 @@
 
 Date: 2026-08-24
 
+**Status:** Implemented on `feature/stl-open-with-file-handler` (see implementation plan). Packaged OS Open With still needs a local GUI install to confirm association UI.
+
 ## Problem
 
 Users cannot open an `.stl` from Finder/Explorer or other apps into STL Library. There is no OS file association, and no path to copy an externally opened file into the chosen library folder.
