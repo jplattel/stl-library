@@ -1,5 +1,5 @@
 use crate::convert_3mf::convert_3mf_to_library;
-use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
@@ -12,7 +12,10 @@ use tauri::{AppHandle, Emitter};
 #[derive(Default)]
 pub struct WatchState {
     watcher: Option<RecommendedWatcher>,
+    /// Successfully imported watch-relative keys (forward slashes).
     known_files: HashSet<String>,
+    /// Keys currently being imported — avoids duplicate work, not a success marker.
+    in_progress: HashSet<String>,
     watch_path: Option<String>,
     library_path: Option<String>,
 }
@@ -134,16 +137,22 @@ fn collect_watchable_recursive(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn baseline_known(watch_path: &Path) -> HashSet<String> {
-    let mut known = HashSet::new();
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let Ok(a_canon) = a.canonicalize() else {
+        return false;
+    };
+    let Ok(b_canon) = b.canonicalize() else {
+        return false;
+    };
+    a_canon == b_canon
+        || a_canon.starts_with(&b_canon)
+        || b_canon.starts_with(&a_canon)
+}
+
+fn collect_existing_watchables(watch_path: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     collect_watchable_recursive(watch_path, &mut files);
-    for path in files {
-        if let Some(key) = relative_key(watch_path, &path) {
-            known.insert(key);
-        }
-    }
-    known
+    files
 }
 
 fn emit_imported(app: &AppHandle, imported_name: &str, source: &str) {
@@ -205,6 +214,83 @@ fn remove_from_watch_folder(src: &Path, watch_root: &Path) {
     }
 }
 
+fn try_claim_import(state: &SharedWatchState, key: &str) -> bool {
+    let mut guard = state.lock().unwrap();
+    if guard.known_files.contains(key) || guard.in_progress.contains(key) {
+        return false;
+    }
+    guard.in_progress.insert(key.to_string());
+    true
+}
+
+fn finish_import(state: &SharedWatchState, key: &str, success: bool) {
+    let mut guard = state.lock().unwrap();
+    guard.in_progress.remove(key);
+    if success {
+        guard.known_files.insert(key.to_string());
+    }
+}
+
+fn import_watchable_path(
+    app: &AppHandle,
+    state: &SharedWatchState,
+    path: &Path,
+    library: &Path,
+    watch_root: &Path,
+) {
+    if !path.is_file() || !is_watchable(path) {
+        return;
+    }
+    let Some(key) = relative_key(watch_root, path) else {
+        return;
+    };
+    if !try_claim_import(state, &key) {
+        return;
+    }
+
+    let display_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+
+    if is_stl(path) {
+        let result = import_stl_file(path, library, &key);
+        let success = result.is_ok();
+        finish_import(state, &key, success);
+        match result {
+            Ok(imported_name) => {
+                remove_from_watch_folder(path, watch_root);
+                emit_imported(app, &imported_name, &display_name);
+            }
+            Err(err) => emit_failed(app, &display_name, err),
+        }
+        return;
+    }
+
+    if is_3mf(path) {
+        let parent_rel = Path::new(&key)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| normalize_rel(&p.to_string_lossy()))
+            .unwrap_or_default();
+        let result = convert_3mf_to_library(path, library, &parent_rel);
+        let success = result.is_ok();
+        finish_import(state, &key, success);
+        match result {
+            Ok(imported_names) => {
+                remove_from_watch_folder(path, watch_root);
+                for imported_name in imported_names {
+                    emit_imported(app, &imported_name, &display_name);
+                }
+            }
+            Err(err) => emit_failed(app, &display_name, err),
+        }
+    } else {
+        finish_import(state, &key, false);
+    }
+}
+
 fn handle_watch_event(app: &AppHandle, state: &SharedWatchState, paths: Vec<PathBuf>) {
     let (library_path, watch_path) = {
         let guard = state.lock().unwrap();
@@ -217,53 +303,7 @@ fn handle_watch_event(app: &AppHandle, state: &SharedWatchState, paths: Vec<Path
     let watch_root = PathBuf::from(&watch_path);
 
     for path in expand_event_paths(paths) {
-        if !path.is_file() || !is_watchable(&path) {
-            continue;
-        }
-        let Some(key) = relative_key(&watch_root, &path) else {
-            continue;
-        };
-        let display_name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-
-        {
-            let mut guard = state.lock().unwrap();
-            if guard.known_files.contains(&key) {
-                continue;
-            }
-            guard.known_files.insert(key.clone());
-        }
-
-        if is_stl(&path) {
-            match import_stl_file(&path, &library, &key) {
-                Ok(imported_name) => {
-                    remove_from_watch_folder(&path, &watch_root);
-                    emit_imported(app, &imported_name, &display_name);
-                }
-                Err(err) => emit_failed(app, &display_name, err),
-            }
-            continue;
-        }
-
-        if is_3mf(&path) {
-            let parent_rel = Path::new(&key)
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(|p| normalize_rel(&p.to_string_lossy()))
-                .unwrap_or_default();
-            match convert_3mf_to_library(&path, &library, &parent_rel) {
-                Ok(imported_names) => {
-                    remove_from_watch_folder(&path, &watch_root);
-                    for imported_name in imported_names {
-                        emit_imported(app, &imported_name, &display_name);
-                    }
-                }
-                Err(err) => emit_failed(app, &display_name, err),
-            }
-        }
+        import_watchable_path(app, state, &path, &library, &watch_root);
     }
 }
 
@@ -273,6 +313,7 @@ pub fn stop_folder_watch_internal(state: &SharedWatchState) -> Result<(), String
     guard.watch_path = None;
     guard.library_path = None;
     guard.known_files.clear();
+    guard.in_progress.clear();
     Ok(())
 }
 
@@ -293,6 +334,11 @@ pub fn start_folder_watch(
     if !library.is_dir() {
         return Err("Library folder does not exist".into());
     }
+    if paths_overlap(&watch, &library) {
+        return Err(
+            "Watch folder cannot be the same as (or inside) your library folder".into(),
+        );
+    }
 
     let shared = state.inner().clone();
     let app_handle = app.clone();
@@ -300,19 +346,15 @@ pub fn start_folder_watch(
     let mut watcher = RecommendedWatcher::new(
         move |res: Result<Event, notify::Error>| {
             if let Ok(event) = res {
-                let relevant = matches!(
-                    event.kind,
-                    EventKind::Create(_)
-                        | EventKind::Modify(notify::event::ModifyKind::Name(_))
-                        | EventKind::Modify(notify::event::ModifyKind::Data(_))
-                );
-                if relevant {
-                    // Brief delay so unzipped files finish writing before we copy.
+                // Broad filter: editors differ (create vs modify vs rename-on-save).
+                if event.kind.is_create() || event.kind.is_modify() {
+                    let has_dir = event.paths.iter().any(|p| p.is_dir());
+                    let delay_ms = if has_dir { 800 } else { 300 };
                     let paths = event.paths;
                     let app_handle = app_handle.clone();
                     let shared = shared.clone();
                     thread::spawn(move || {
-                        thread::sleep(Duration::from_millis(250));
+                        thread::sleep(Duration::from_millis(delay_ms));
                         handle_watch_event(&app_handle, &shared, paths);
                     });
                 }
@@ -326,12 +368,21 @@ pub fn start_folder_watch(
         .watch(&watch, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
 
-    let known = baseline_known(&watch);
-    let mut guard = state.lock().map_err(|e| e.to_string())?;
-    guard.watcher = Some(watcher);
-    guard.known_files = known;
-    guard.watch_path = Some(watch_path);
-    guard.library_path = Some(library_path);
+    {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.watcher = Some(watcher);
+        guard.known_files.clear();
+        guard.in_progress.clear();
+        guard.watch_path = Some(watch_path);
+        guard.library_path = Some(library_path);
+    }
+
+    // Import files already sitting in the watch folder (not only future drops).
+    let existing = collect_existing_watchables(&watch);
+    if !existing.is_empty() {
+        handle_watch_event(&app, state.inner(), existing);
+    }
+
     Ok(())
 }
 
@@ -348,4 +399,70 @@ pub fn get_folder_watch_status(state: tauri::State<'_, SharedWatchState>) -> Res
         watch_path: guard.watch_path.clone(),
         library_path: guard.library_path.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("stl-watch-{label}-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn import_stl_copies_from_watch_folder_into_library() {
+        let watch = temp_dir("watch");
+        let library = temp_dir("library");
+        let src = watch.join("part.stl");
+        fs::write(&src, b"solid part").unwrap();
+
+        let rel = import_stl_file(&src, &library, "part.stl").unwrap();
+        assert_eq!(rel, "part.stl");
+        assert!(library.join("part.stl").is_file());
+
+        remove_from_watch_folder(&src, &watch);
+        assert!(!src.exists());
+
+        let _ = fs::remove_dir_all(&watch);
+        let _ = fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn failed_import_does_not_block_retry() {
+        let state: SharedWatchState = Arc::new(Mutex::new(WatchState::default()));
+
+        assert!(try_claim_import(&state, "retry.stl"));
+        finish_import(&state, "retry.stl", false);
+
+        let guard = state.lock().unwrap();
+        assert!(!guard.known_files.contains("retry.stl"));
+        assert!(!guard.in_progress.contains("retry.stl"));
+        drop(guard);
+
+        assert!(try_claim_import(&state, "retry.stl"));
+        finish_import(&state, "retry.stl", true);
+        assert!(state.lock().unwrap().known_files.contains("retry.stl"));
+    }
+
+    #[test]
+    fn collect_existing_watchables_finds_nested_stls() {
+        let watch = temp_dir("nested");
+        let nested = watch.join("unzipped");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("a.stl"), b"a").unwrap();
+        fs::write(watch.join("b.3mf"), b"not real 3mf").unwrap();
+
+        let mut found = Vec::new();
+        collect_watchable_recursive(&watch, &mut found);
+        assert_eq!(found.len(), 2);
+        let _ = fs::remove_dir_all(&watch);
+    }
 }

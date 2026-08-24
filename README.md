@@ -9,7 +9,7 @@ A local desktop app for browsing, tagging, and organizing STL files — built wi
 - **Print lists**: `todo` (print queue) and `spare` (reprint when idle)
 - **Start next print**: split header button opens the newest To-print model in Bambu Studio or PrusaSlicer (chevron switches preferred slicer without launching; badge shows B/P)
 - **Duplicates**: sidebar filter for exact content matches (SHA-256) and same-name copies in different folders
-- **Folder watch**: recursively import new `.stl` / `.3mf` (convert 3MF → STL), preserve parent folders when nested, then remove them from the watch folder; click the notification/toast to focus and select imports
+- **Folder watch**: recursively import `.stl` / `.3mf` (convert 3MF → STL), preserve parent folders when nested, then remove them from the watch folder; imports existing files when monitoring starts; click the notification/toast to focus and select imports
 - **Sort**: newest / oldest / name / size (default: newest first)
 - **Open in slicer**: right-click one or more models → **Open in Bambu Studio** or **Open in PrusaSlicer** (one launch with all selected files)
 - **OS drag-out**: drag model cards out of the window onto Bambu, Finder, or other apps; in-app drag to lists/tags/folders still works inside the window
@@ -93,6 +93,21 @@ Installers are written to `src-tauri/target/release/bundle/`:
 - **Linux**: `.deb`, `.rpm`, or `.AppImage`
 - **macOS**: `.dmg` / `.app` (when built on macOS)
 - **Windows**: `.msi` / `.exe` (when built on Windows)
+
+### macOS via GitHub Actions
+
+Workflow: `.github/workflows/build-macos.yml`
+
+- **Push / PR to `main`**: builds Apple Silicon (`aarch64-apple-darwin`) and uploads `.dmg` / `.app` as workflow artifacts.
+- **Manual run**: Actions → **Build macOS** → **Run workflow** (optional `universal-apple-darwin` target).
+- **Version tag** (`v0.1.0` or `app-v0.1.0`): builds a **universal** macOS binary and creates a **draft** GitHub Release.
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+If tag releases fail with “Resource not accessible by integration”, enable **Workflow permissions → Read and write** in the repository settings. For signed/notarized builds, add Apple Developer secrets listed in the workflow file.
 
 ## Project layout
 

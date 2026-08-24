@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>STL Library</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png" />
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="256x256" href="/apple-touch-icon.png" />
   <script>
     (function () {
       var saved = localStorage.getItem('stl-library-theme');
@@ -1207,6 +1210,13 @@
       padding: 1.5rem;
     }
 
+    .app-loading-icon {
+      width: 4rem;
+      height: 4rem;
+      object-fit: contain;
+      box-shadow: 0 4px 24px rgba(0, 0, 0, 0.25);
+    }
+
     .app-loading-spinner {
       width: 2.25rem;
       height: 2.25rem;
@@ -2127,7 +2137,7 @@
 <body>
   <div class="app-loading" id="appLoading" role="status" aria-live="polite" aria-busy="true">
     <div class="app-loading-inner">
-      <div class="app-loading-spinner" aria-hidden="true"></div>
+      <img class="app-loading-icon" src="/apple-touch-icon.png" width="64" height="64" alt="" />
       <div class="app-loading-brand"><span>STL</span> Library</div>
       <div class="app-loading-text" id="appLoadingText">Starting…</div>
     </div>
@@ -2336,7 +2346,7 @@
         </section>
         <section class="settings-section">
           <h4>Import folder watch</h4>
-          <p>Choose a folder to monitor (including subfolders). New <strong>.stl</strong> / <strong>.3mf</strong> files are imported into your library (keeping their parent folder when nested), then removed from the watch folder. Handy after unzipping. Clear the folder to turn monitoring off.</p>
+          <p>Choose a folder to monitor (including subfolders). <strong>.stl</strong> / <strong>.3mf</strong> files there are imported into your library (keeping their parent folder when nested), then removed from the watch folder — including files already present when you turn monitoring on. Handy after unzipping. Clear the folder to turn monitoring off.</p>
           <div class="settings-row">
             <span class="settings-path" id="watchFolderPath" title="">No watch folder selected</span>
             <button type="button" id="pickWatchFolderBtn">Choose folder</button>

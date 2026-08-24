@@ -194,3 +194,28 @@
 2026-08-24 10:46 [main] #024 Model: Branches
 2026-08-24 10:47 [main] #025 User: Alright, cone
 2026-08-24 10:47 [main] #026 Model: Merge and branch state
+2026-08-24 13:10 [main] #000 User: The automatic import from a folder (auto import stl scan) doesn't work...
+2026-08-24 13:10 [main] ─── Session started ───
+2026-08-24 13:16 [main] #001 Model: In settings.
+2026-08-24 13:44 [main] #002 User: Cool and copy it to applications
+2026-08-24 13:46 [main] ─── Session ended (2 turns) ───
+2026-08-24 13:48 [main] #003 Model: Dependencies for Tauri.
+2026-08-24 13:48 [main] #004 User: Oh sorry build it, don't copy it
+2026-08-24 13:48 [main] ─── Session started ───
+2026-08-24 13:52 [main] #005 Model: Finished successfully.
+2026-08-24 13:52 [main] #006 User: It for mac
+2026-08-24 13:53 [main] #007 Model: From earlier is ready at
+2026-08-24 14:09 [main] #008 User: Setup a github actions pipeline that builds the app for macosx
+2026-08-24 14:11 [main] #009 Model: MacOS
+2026-08-24 14:48 [main] #000 User: I've added a icons folder, can you set that up for the app
+2026-08-24 14:48 [main] ─── Session started ───
+2026-08-24 14:49 [main] #001 Model: Icons are wired up. Here's what changed: **Tauri app icons** — Copied...
+2026-08-24 17:20 [main] #002 User: The icons are square instead of rounded like apple does, can you fix that
+2026-08-24 17:23 [main] #003 Model: Tauri app
+2026-08-24 17:34 [main] #004 User: It with the systems icons
+2026-08-24 17:52 [main] #005 Model: Validated against Apple's macOS icon spec and typical system app proportions....
+2026-08-24 17:54 [main] #006 User: Now the corners arent matching, I've refreshed the dir to have the old ones....
+2026-08-24 17:56 [main] #007 Model: App to pick up the dock
+2026-08-24 18:07 [main] #008 User: Use a tool like: https://github.com/orikome/squircle-image-converter to...
+2026-08-24 18:10 [main] #009 Model: 
+2026-08-24 18:40 [main] ─── Session ended (5 turns) ───

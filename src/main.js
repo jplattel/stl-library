@@ -3064,9 +3064,7 @@ if (isTauri) {
       $('clearWatchFolderBtn').disabled = !isTauri;
       if (!isTauri) {
         updateWatchStatusUI(false, 'Folder monitoring requires the desktop app');
-      } else if (path) {
-        updateWatchStatusUI(false, 'Folder selected — save to start monitoring');
-      } else {
+      } else if (!path) {
         updateWatchStatusUI(false, 'Monitoring is off');
       }
       renderSidebarSettingsUI();
@@ -3093,9 +3091,6 @@ if (isTauri) {
         });
         updateWatchStatusUI(true, `Watching ${watchSettings.watchPath.split(/[/\\]/).pop()} (including subfolders)`);
       } catch (err) {
-        watchSettings.watchPath = '';
-        syncWatchEnabledFromPath();
-        await saveWatchSettings();
         refreshSettingsUI();
         updateWatchStatusUI(false, 'Failed to start monitoring');
         alert(typeof err === 'string' ? err : 'Could not start folder watch.');
@@ -3109,7 +3104,7 @@ if (isTauri) {
         if (status.active) {
           updateWatchStatusUI(true, `Watching ${status.watch_path?.split(/[/\\]/).pop() || 'folder'} (including subfolders)`);
         } else if (watchSettings.watchPath) {
-          updateWatchStatusUI(false, 'Folder selected — save to start monitoring');
+          updateWatchStatusUI(false, 'Monitoring is off');
         } else {
           updateWatchStatusUI(false, 'Monitoring is off');
         }
@@ -3125,6 +3120,10 @@ if (isTauri) {
           watchPath: watchSettings.watchPath,
           libraryPath: rootPath,
         });
+        updateWatchStatusUI(
+          true,
+          `Watching ${watchSettings.watchPath.split(/[/\\]/).pop()} (including subfolders)`,
+        );
       } catch (err) {
         console.warn('Could not restart folder watch:', err);
       }
@@ -3141,12 +3140,14 @@ if (isTauri) {
       watchSettings.watchPath = selected;
       syncWatchEnabledFromPath();
       refreshSettingsUI();
+      await applyWatchSettings();
     }
 
-    function clearWatchFolder() {
+    async function clearWatchFolder() {
       watchSettings.watchPath = '';
       syncWatchEnabledFromPath();
       refreshSettingsUI();
+      await applyWatchSettings();
     }
 
     function openSettings() {
@@ -3381,6 +3382,10 @@ if (isTauri) {
             watchPath: watchSettings.watchPath,
             libraryPath: rootPath,
           });
+          updateWatchStatusUI(
+            true,
+            `Watching ${watchSettings.watchPath.split(/[/\\]/).pop()} (including subfolders)`,
+          );
         } catch (err) {
           console.warn('Could not restore folder watch:', err);
         }
