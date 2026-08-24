@@ -767,7 +767,8 @@ pub fn run() {
             start_folder_watch,
             stop_folder_watch,
             get_folder_watch_status,
-            absolute_paths_for_drag
+            absolute_paths_for_drag,
+            open_import::import_opened_stls
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

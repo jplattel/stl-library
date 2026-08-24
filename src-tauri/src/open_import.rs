@@ -1,7 +1,6 @@
 use crate::watch::unique_dest;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn is_stl(path: &Path) -> bool {
     path.extension()
@@ -38,9 +37,73 @@ pub fn filter_stl_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf
     paths.into_iter().filter(|p| is_stl(p)).collect()
 }
 
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct OpenImportItem {
+    pub source_name: String,
+    pub imported_relative: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn import_paths_to_library(paths: &[PathBuf], library: &Path) -> Vec<OpenImportItem> {
+    paths
+        .iter()
+        .map(|src| {
+            let source_name = src
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| src.display().to_string());
+            match copy_stl_to_library_root(src, library) {
+                Ok(imported_relative) => OpenImportItem {
+                    source_name,
+                    imported_relative: Some(imported_relative),
+                    error: None,
+                },
+                Err(error) => OpenImportItem {
+                    source_name,
+                    imported_relative: None,
+                    error: Some(error),
+                },
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn import_opened_stls(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+    library: String,
+) -> Result<Vec<String>, String> {
+    use tauri::Emitter;
+    let library = PathBuf::from(library);
+    if !library.is_dir() {
+        return Err("Library path is not a directory".into());
+    }
+    let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let stls = filter_stl_paths(path_bufs);
+    let mut imported = Vec::new();
+    for item in import_paths_to_library(&stls, &library) {
+        if let Some(rel) = &item.imported_relative {
+            let _ = app.emit(
+                "stl-imported",
+                serde_json::json!({ "name": rel, "source": item.source_name }),
+            );
+            imported.push(rel.clone());
+        } else if let Some(error) = item.error {
+            let _ = app.emit(
+                "stl-import-failed",
+                serde_json::json!({ "name": item.source_name, "error": error }),
+            );
+        }
+    }
+    Ok(imported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -108,5 +171,23 @@ mod tests {
             paths,
             vec![PathBuf::from("/tmp/a.stl"), PathBuf::from("/tmp/b.STL")]
         );
+    }
+
+    #[test]
+    fn import_paths_reports_success_and_failure() {
+        let library = temp_dir("batch");
+        let src_dir = temp_dir("batchsrc");
+        let ok = src_dir.join("ok.stl");
+        let bad = src_dir.join("bad.txt");
+        fs::write(&ok, b"ok").unwrap();
+        fs::write(&bad, b"x").unwrap();
+
+        let results = import_paths_to_library(&[ok.clone(), bad.clone()], &library);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].imported_relative.as_deref(), Some("ok.stl"));
+        assert!(results[1].error.is_some());
+        assert!(ok.is_file());
+        let _ = fs::remove_dir_all(&library);
+        let _ = fs::remove_dir_all(&src_dir);
     }
 }
