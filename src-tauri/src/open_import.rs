@@ -100,10 +100,33 @@ pub fn import_opened_stls(
     Ok(imported)
 }
 
+pub fn collect_stl_args(args: &[String]) -> Vec<PathBuf> {
+    filter_stl_paths(
+        args.iter()
+            .skip(1) // argv0
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn collect_stl_args_skips_binary_and_flags() {
+        let args = vec![
+            "/Applications/STL Library.app/Contents/MacOS/stl-library".into(),
+            "--some-flag".into(),
+            "/Users/me/Downloads/part.stl".into(),
+            "/Users/me/Notes.txt".into(),
+        ];
+        assert_eq!(
+            collect_stl_args(&args),
+            vec![PathBuf::from("/Users/me/Downloads/part.stl")]
+        );
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
