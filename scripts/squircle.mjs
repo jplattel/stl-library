@@ -40,16 +40,36 @@ function squircleMaskSvg(size, intensity) {
 }
 
 /**
- * Clip an image buffer to a squircle at the given size.
+ * Apple's macOS icon grid: 824×824 artwork centered on a 1024×1024 canvas.
+ * A full-bleed squircle is masked by the system and looks oversized in the
+ * Dock, Cmd-Tab, and window switchers.
+ */
+const MACOS_ICON_GRID = 824 / 1024;
+
+/**
+ * Clip an image buffer to a squircle and center it inside the macOS icon grid.
  * @param {Buffer} input
  * @param {number} size
  * @param {number} intensity
  */
 export async function applySquircle(input, size, intensity = 100) {
-  const resized = await sharp(input).resize(size, size, { fit: 'cover' }).ensureAlpha().png().toBuffer();
+  const art = Math.max(1, Math.round(size * MACOS_ICON_GRID));
+  const resized = await sharp(input).resize(art, art, { fit: 'cover' }).ensureAlpha().png().toBuffer();
+  const masked = await sharp(resized)
+    .composite([{ input: squircleMaskSvg(art, intensity), blend: 'dest-in' }])
+    .png()
+    .toBuffer();
 
-  return sharp(resized)
-    .composite([{ input: squircleMaskSvg(size, intensity), blend: 'dest-in' }])
+  const offset = Math.floor((size - art) / 2);
+  return sharp({
+    create: {
+      width: size,
+      height: size,
+      channels: 4,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    },
+  })
+    .composite([{ input: masked, left: offset, top: offset }])
     .png()
     .toBuffer();
 }

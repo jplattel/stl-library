@@ -16,9 +16,47 @@ function fitCamera(camera, object, margin = 1.3) {
   camera.updateProjectionMatrix();
 }
 
+const DEFAULT_STYLE = {
+  background: 0x161618,
+  mesh: 0xe5e5ea,
+  ambient: 0.55,
+  key: 0.85,
+  fill: 0.35,
+  fillColor: 0x88aaff,
+  rim: 0,
+  hemi: 0,
+  metalness: 0.15,
+  roughness: 0.55,
+  emissive: 0x000000,
+  emissiveIntensity: 0,
+};
+
+function addPreviewLights(scene, style) {
+  scene.add(new THREE.AmbientLight(0xffffff, style.ambient));
+  const key = new THREE.DirectionalLight(0xffffff, style.key);
+  key.position.set(6, 10, 8);
+  const fill = new THREE.DirectionalLight(style.fillColor, style.fill);
+  fill.position.set(-5, 3, -4);
+  scene.add(key, fill);
+  if (style.rim > 0) {
+    const rim = new THREE.DirectionalLight(0xf2f6ff, style.rim);
+    rim.position.set(-3, 5, -9);
+    scene.add(rim);
+  }
+  if (style.hemi > 0) {
+    scene.add(new THREE.HemisphereLight(0xe8f0ff, 0x161c28, style.hemi));
+  }
+}
+
 self.onmessage = async (event) => {
-  const { type, id, buffer, size, gen, background } = event.data;
+  const { type, id, buffer, size, gen, style: incomingStyle, background } = event.data;
   if (type !== 'render') return;
+
+  const style = {
+    ...DEFAULT_STYLE,
+    ...incomingStyle,
+    background: incomingStyle?.background ?? background ?? DEFAULT_STYLE.background,
+  };
 
   let geometry = null;
   let material = null;
@@ -27,22 +65,14 @@ self.onmessage = async (event) => {
   try {
     const canvas = new OffscreenCanvas(size, size);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(
-      typeof background === 'number' ? background : 0x141824
-    );
+    scene.background = new THREE.Color(style.background);
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 10000);
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+    renderer.setClearColor(style.background, 1);
     renderer.setSize(size, size, false);
     renderer.setPixelRatio(1);
-
-    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const key = new THREE.DirectionalLight(0xffffff, 0.85);
-    key.position.set(5, 8, 6);
-    scene.add(key);
-    const fill = new THREE.DirectionalLight(0x88aaff, 0.35);
-    fill.position.set(-4, 2, -3);
-    scene.add(fill);
+    addPreviewLights(scene, style);
 
     const loader = new STLLoader();
     geometry = loader.parse(buffer);
@@ -50,9 +80,13 @@ self.onmessage = async (event) => {
     geometry.center();
 
     material = new THREE.MeshStandardMaterial({
-      color: 0x6c9eff,
-      metalness: 0.15,
-      roughness: 0.55,
+      color: style.mesh,
+      metalness: style.metalness,
+      roughness: style.roughness,
+      emissive: style.emissive,
+      emissiveIntensity: style.emissiveIntensity,
+      side: event.data.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+      vertexColors: false,
     });
     const mesh = new THREE.Mesh(geometry, material);
     scene.add(mesh);

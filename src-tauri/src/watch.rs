@@ -1,4 +1,4 @@
-use crate::convert_3mf::convert_3mf_to_library;
+use crate::model_file::is_model_file;
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -27,25 +27,6 @@ pub struct WatchStatus {
     pub active: bool,
     pub watch_path: Option<String>,
     pub library_path: Option<String>,
-}
-
-fn extension_eq(path: &Path, ext: &str) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case(ext))
-        .unwrap_or(false)
-}
-
-fn is_stl(path: &Path) -> bool {
-    extension_eq(path, "stl")
-}
-
-fn is_3mf(path: &Path) -> bool {
-    extension_eq(path, "3mf")
-}
-
-fn is_watchable(path: &Path) -> bool {
-    is_stl(path) || is_3mf(path)
 }
 
 fn normalize_rel(path: &str) -> String {
@@ -85,10 +66,7 @@ pub(crate) fn unique_dest(dest_dir: &Path, name: &str) -> PathBuf {
         return dest;
     }
     let path = Path::new(name);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("stl");
     for i in 1..1000 {
         let candidate = dest_dir.join(format!("{stem} ({i}).{ext}"));
@@ -99,9 +77,9 @@ pub(crate) fn unique_dest(dest_dir: &Path, name: &str) -> PathBuf {
     dest
 }
 
-/// Copy an STL into the library, keeping the watch-relative parent folder when present.
+/// Copy a model file into the library, keeping the watch-relative parent folder when present.
 /// Returns the library-relative path (forward slashes).
-fn import_stl_file(src: &Path, library: &Path, relative_key: &str) -> Result<String, String> {
+fn import_model_file(src: &Path, library: &Path, relative_key: &str) -> Result<String, String> {
     let name = src
         .file_name()
         .ok_or_else(|| "Invalid file name".to_string())?
@@ -116,7 +94,10 @@ fn import_stl_file(src: &Path, library: &Path, relative_key: &str) -> Result<Str
             thread::sleep(Duration::from_millis(120 * attempt as u64));
         }
         match fs::copy(src, &dest) {
-            Ok(_) => return relative_from_library(library, &dest),
+            Ok(_) => {
+                let _ = crate::open_import::stamp_imported_file(&dest);
+                return relative_from_library(library, &dest);
+            }
             Err(e) => last_err = e.to_string(),
         }
     }
@@ -131,7 +112,7 @@ fn collect_watchable_recursive(root: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             collect_watchable_recursive(&path, out);
-        } else if path.is_file() && is_watchable(&path) {
+        } else if path.is_file() && is_model_file(&path) {
             out.push(path);
         }
     }
@@ -144,9 +125,7 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
     let Ok(b_canon) = b.canonicalize() else {
         return false;
     };
-    a_canon == b_canon
-        || a_canon.starts_with(&b_canon)
-        || b_canon.starts_with(&a_canon)
+    a_canon == b_canon || a_canon.starts_with(&b_canon) || b_canon.starts_with(&a_canon)
 }
 
 fn collect_existing_watchables(watch_path: &Path) -> Vec<PathBuf> {
@@ -194,7 +173,10 @@ fn remove_from_watch_folder(src: &Path, watch_root: &Path) {
         return;
     }
     if let Err(err) = fs::remove_file(src) {
-        eprintln!("Could not remove imported file from watch folder {}: {err}", src.display());
+        eprintln!(
+            "Could not remove imported file from watch folder {}: {err}",
+            src.display()
+        );
         return;
     }
 
@@ -238,7 +220,7 @@ fn import_watchable_path(
     library: &Path,
     watch_root: &Path,
 ) {
-    if !path.is_file() || !is_watchable(path) {
+    if !path.is_file() || !is_model_file(path) {
         return;
     }
     let Some(key) = relative_key(watch_root, path) else {
@@ -254,40 +236,25 @@ fn import_watchable_path(
         .to_string_lossy()
         .into_owned();
 
-    if is_stl(path) {
-        let result = import_stl_file(path, library, &key);
-        let success = result.is_ok();
-        finish_import(state, &key, success);
-        match result {
-            Ok(imported_name) => {
-                remove_from_watch_folder(path, watch_root);
-                emit_imported(app, &imported_name, &display_name);
-            }
-            Err(err) => emit_failed(app, &display_name, err),
-        }
+    // Downloads (and unzips) keep writing after the first event fires. Wait for
+    // the size to stop changing so we copy the finished model, not a partial one.
+    if !crate::open_import::wait_until_file_settled(path) {
+        // Give up quietly: the writer is still active, so further modify events
+        // will pick this path up again once the file is complete.
+        finish_import(state, &key, false);
+        eprintln!("Still being written, will retry: {}", path.display());
         return;
     }
 
-    if is_3mf(path) {
-        let parent_rel = Path::new(&key)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| normalize_rel(&p.to_string_lossy()))
-            .unwrap_or_default();
-        let result = convert_3mf_to_library(path, library, &parent_rel);
-        let success = result.is_ok();
-        finish_import(state, &key, success);
-        match result {
-            Ok(imported_names) => {
-                remove_from_watch_folder(path, watch_root);
-                for imported_name in imported_names {
-                    emit_imported(app, &imported_name, &display_name);
-                }
-            }
-            Err(err) => emit_failed(app, &display_name, err),
+    let result = import_model_file(path, library, &key);
+    let success = result.is_ok();
+    finish_import(state, &key, success);
+    match result {
+        Ok(imported_name) => {
+            remove_from_watch_folder(path, watch_root);
+            emit_imported(app, &imported_name, &display_name);
         }
-    } else {
-        finish_import(state, &key, false);
+        Err(err) => emit_failed(app, &display_name, err),
     }
 }
 
@@ -335,9 +302,7 @@ pub fn start_folder_watch(
         return Err("Library folder does not exist".into());
     }
     if paths_overlap(&watch, &library) {
-        return Err(
-            "Watch folder cannot be the same as (or inside) your library folder".into(),
-        );
+        return Err("Watch folder cannot be the same as (or inside) your library folder".into());
     }
 
     let shared = state.inner().clone();
@@ -392,7 +357,9 @@ pub fn stop_folder_watch(state: tauri::State<'_, SharedWatchState>) -> Result<()
 }
 
 #[tauri::command]
-pub fn get_folder_watch_status(state: tauri::State<'_, SharedWatchState>) -> Result<WatchStatus, String> {
+pub fn get_folder_watch_status(
+    state: tauri::State<'_, SharedWatchState>,
+) -> Result<WatchStatus, String> {
     let guard = state.lock().map_err(|e| e.to_string())?;
     Ok(WatchStatus {
         active: guard.watcher.is_some(),
@@ -424,12 +391,66 @@ mod tests {
         let src = watch.join("part.stl");
         fs::write(&src, b"solid part").unwrap();
 
-        let rel = import_stl_file(&src, &library, "part.stl").unwrap();
+        let rel = import_model_file(&src, &library, "part.stl").unwrap();
         assert_eq!(rel, "part.stl");
         assert!(library.join("part.stl").is_file());
 
         remove_from_watch_folder(&src, &watch);
         assert!(!src.exists());
+
+        let _ = fs::remove_dir_all(&watch);
+        let _ = fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn import_3mf_copies_archive_instead_of_converting() {
+        let watch = temp_dir("watch-3mf");
+        let library = temp_dir("library-3mf");
+        let src = watch.join("model.3mf");
+        fs::write(&src, b"pk-fake-3mf").unwrap();
+
+        let rel = import_model_file(&src, &library, "model.3mf").unwrap();
+        assert_eq!(rel, "model.3mf");
+        assert_eq!(fs::read(library.join("model.3mf")).unwrap(), b"pk-fake-3mf");
+        assert!(!library.join("model.stl").exists());
+        assert!(!library.join("model_1.stl").exists());
+
+        remove_from_watch_folder(&src, &watch);
+        assert!(!src.exists());
+
+        let _ = fs::remove_dir_all(&watch);
+        let _ = fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn import_3mf_renames_on_name_clash() {
+        let watch = temp_dir("watch-clash");
+        let library = temp_dir("library-clash");
+        fs::write(library.join("model.3mf"), b"existing").unwrap();
+        let src = watch.join("model.3mf");
+        fs::write(&src, b"new").unwrap();
+
+        let rel = import_model_file(&src, &library, "model.3mf").unwrap();
+        assert_eq!(rel, "model (1).3mf");
+        assert_eq!(fs::read(library.join("model.3mf")).unwrap(), b"existing");
+        assert_eq!(fs::read(library.join("model (1).3mf")).unwrap(), b"new");
+
+        let _ = fs::remove_dir_all(&watch);
+        let _ = fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn import_3mf_keeps_parent_folder() {
+        let watch = temp_dir("watch-nested");
+        let library = temp_dir("library-nested");
+        let nested = watch.join("Unzipped");
+        fs::create_dir_all(&nested).unwrap();
+        let src = nested.join("part.3mf");
+        fs::write(&src, b"nested-3mf").unwrap();
+
+        let rel = import_model_file(&src, &library, "Unzipped/part.3mf").unwrap();
+        assert_eq!(rel, "Unzipped/part.3mf");
+        assert!(library.join("Unzipped/part.3mf").is_file());
 
         let _ = fs::remove_dir_all(&watch);
         let _ = fs::remove_dir_all(&library);

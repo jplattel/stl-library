@@ -1,4 +1,5 @@
 mod convert_3mf;
+mod model_file;
 mod open_import;
 mod watch;
 
@@ -21,17 +22,32 @@ fn push_pending_opens(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
     }
     let strings: Vec<String> = paths
         .into_iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| {
+            open_import::normalize_open_path(p)
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
-    if let Some(state) = app.try_state::<PendingOpenPaths>() {
+    let fresh = if let Some(state) = app.try_state::<PendingOpenPaths>() {
         let mut guard = state.0.lock().unwrap();
-        guard.extend(strings.iter().cloned());
+        let mut fresh = Vec::new();
+        for path in strings {
+            if !guard.iter().any(|existing| existing == &path) {
+                guard.push(path.clone());
+                fresh.push(path);
+            }
+        }
+        fresh
+    } else {
+        strings
+    };
+    if fresh.is_empty() {
+        return;
     }
-    let _ = app.emit(
-        "stl-open-request",
-        serde_json::json!({ "paths": strings }),
-    );
+    let _ = app.emit("stl-open-request", serde_json::json!({ "paths": fresh }));
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
         let _ = win.set_focus();
     }
 }
@@ -65,10 +81,20 @@ fn file_times(meta: &fs::Metadata) -> (u64, u64) {
     (created_ms, modified_ms)
 }
 
+/// Dot-prefixed entries are app bookkeeping, never library content.
+fn is_hidden_entry(entry: &fs::DirEntry) -> bool {
+    entry.file_name().to_string_lossy().starts_with('.')
+}
+
 fn scan_dir(root: &Path, prefix: &str, results: &mut Vec<StlFile>) -> Result<(), String> {
     let entries = fs::read_dir(root).map_err(|e| e.to_string())?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
+        // Dot-prefixed entries are app bookkeeping (e.g. `.trash`), not library
+        // content. Walking into them would resurface deleted models.
+        if is_hidden_entry(&entry) {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
@@ -78,7 +104,7 @@ fn scan_dir(root: &Path, prefix: &str, results: &mut Vec<StlFile>) -> Result<(),
                 format!("{prefix}/{name}")
             };
             scan_dir(&path, &sub_prefix, results)?;
-        } else if name.to_lowercase().ends_with(".stl") {
+        } else if model_file::is_model_file(&path) {
             let rel_path = if prefix.is_empty() {
                 name.clone()
             } else {
@@ -113,21 +139,48 @@ fn scan_stl_folder(root: String) -> Result<Vec<StlFile>, String> {
 
 #[tauri::command]
 fn read_stl_file(root: String, relative_path: String) -> Result<Vec<u8>, String> {
-    let root_path = PathBuf::from(&root);
-    let file_path = root_path.join(&relative_path);
-
-    let canonical_root = root_path.canonicalize().map_err(|e| e.to_string())?;
-    let canonical_file = file_path.canonicalize().map_err(|e| e.to_string())?;
-    if !canonical_file.starts_with(&canonical_root) {
-        return Err("Path traversal denied".into());
-    }
-
+    let file_path = canonical_stl_path(&root, &relative_path)?;
     fs::read(&file_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_preview_mesh(
+    root: String,
+    relative_path: String,
+    max_triangles: Option<u32>,
+) -> Result<Vec<u8>, String> {
+    let file_path = canonical_stl_path(&root, &relative_path)?;
+    convert_3mf::preview_stl_bytes(&file_path, max_triangles)
 }
 
 #[tauri::command]
 fn folder_exists(path: String) -> bool {
     Path::new(&path).is_dir()
+}
+
+/// `Path::canonicalize`, but tolerant of paths that do not exist yet: the
+/// nearest existing ancestor is resolved (following symlinks) and the missing
+/// tail is re-appended. Keeps containment checks correct on macOS, where
+/// `/var` and `/tmp` are symlinks, for destinations created later.
+fn canonicalize_allow_missing(path: &Path) -> PathBuf {
+    let mut current = path;
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canonical) = current.canonicalize() {
+            let mut out = canonical;
+            for part in missing.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_os_string());
+                current = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 fn canonical_stl_path(root: &str, relative_path: &str) -> Result<PathBuf, String> {
@@ -138,6 +191,11 @@ fn canonical_stl_path(root: &str, relative_path: &str) -> Result<PathBuf, String
     let canonical_file = file_path.canonicalize().map_err(|e| e.to_string())?;
     if !canonical_file.starts_with(&canonical_root) {
         return Err("Path traversal denied".into());
+    }
+    // Trashed files are app bookkeeping: only `restore_trashed_file` may touch
+    // them, so move/rename/delete/open can never reach into the trash.
+    if canonical_file.starts_with(canonical_root.join(TRASH_DIR_NAME)) {
+        return Err("File is in the trash".into());
     }
     if !canonical_file.is_file() {
         return Err("File not found".into());
@@ -176,7 +234,10 @@ fn absolute_paths_for_drag(
     root: String,
     relative_paths: Vec<String>,
 ) -> Result<Vec<String>, String> {
-    Ok(path_strings(&resolve_library_file_paths(&root, &relative_paths)?))
+    Ok(path_strings(&resolve_library_file_paths(
+        &root,
+        &relative_paths,
+    )?))
 }
 
 fn try_spawn(exe: &str, args: &[&str]) -> Result<(), String> {
@@ -216,9 +277,7 @@ fn open_status_ok_with_paths(prefix: &[&str], paths: &[String]) -> bool {
 
 /// file:// URL for local paths (Bambu URL handlers expect a URL, not a bare path).
 fn path_as_file_url(file: &Path) -> String {
-    let abs = file
-        .canonicalize()
-        .unwrap_or_else(|_| file.to_path_buf());
+    let abs = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     #[cfg(windows)]
     {
         let s = abs.to_string_lossy().replace('\\', "/");
@@ -289,11 +348,23 @@ fn launch_bambu_studio(files: &[PathBuf]) -> Result<(), String> {
     {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            candidates.push(PathBuf::from(&pf).join("Bambu Studio").join("bambu-studio.exe"));
-            candidates.push(PathBuf::from(&pf).join("BambuStudio").join("bambu-studio.exe"));
+            candidates.push(
+                PathBuf::from(&pf)
+                    .join("Bambu Studio")
+                    .join("bambu-studio.exe"),
+            );
+            candidates.push(
+                PathBuf::from(&pf)
+                    .join("BambuStudio")
+                    .join("bambu-studio.exe"),
+            );
         }
         if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
-            candidates.push(PathBuf::from(pf86).join("Bambu Studio").join("bambu-studio.exe"));
+            candidates.push(
+                PathBuf::from(pf86)
+                    .join("Bambu Studio")
+                    .join("bambu-studio.exe"),
+            );
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             candidates.push(
@@ -322,10 +393,7 @@ fn launch_bambu_studio(files: &[PathBuf]) -> Result<(), String> {
         // URL schemes are single-file only.
         if files.len() == 1 {
             let file_url = path_as_file_url(&files[0]);
-            let scheme = format!(
-                "bambustudio://open?file={}",
-                percent_encode_url(&file_url)
-            );
+            let scheme = format!("bambustudio://open?file={}", percent_encode_url(&file_url));
             if Command::new("cmd")
                 .args(["/C", "start", "", &scheme])
                 .status()
@@ -355,18 +423,14 @@ fn launch_bambu_studio(files: &[PathBuf]) -> Result<(), String> {
             }
         }
 
-        if try_spawn_with_paths("flatpak", &["run", "com.bambulab.BambuStudio"], &paths).is_ok()
-        {
+        if try_spawn_with_paths("flatpak", &["run", "com.bambulab.BambuStudio"], &paths).is_ok() {
             return Ok(());
         }
 
         // URL schemes are single-file only.
         if files.len() == 1 {
             let file_url = path_as_file_url(&files[0]);
-            let scheme = format!(
-                "bambustudio://open?file={}",
-                percent_encode_url(&file_url)
-            );
+            let scheme = format!("bambustudio://open?file={}", percent_encode_url(&file_url));
             if try_spawn("xdg-open", &[&scheme]).is_ok() {
                 return Ok(());
             }
@@ -533,15 +597,13 @@ fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
         } else {
             cmd.arg(&path_str);
         }
-        cmd.status()
-            .map_err(|e| e.to_string())
-            .and_then(|s| {
-                if s.success() {
-                    Ok(())
-                } else {
-                    Err("Could not reveal in Finder".into())
-                }
-            })
+        cmd.status().map_err(|e| e.to_string()).and_then(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err("Could not reveal in Finder".into())
+            }
+        })
     }
 
     #[cfg(target_os = "windows")]
@@ -588,12 +650,8 @@ fn reveal_folder_in_file_manager(root: String, relative_folder: String) -> Resul
         root_path.clone()
     } else {
         let candidate = root_path.join(&relative_folder);
-        let canonical_root = root_path
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
-        let canonical_folder = candidate
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        let canonical_root = root_path.canonicalize().map_err(|e| e.to_string())?;
+        let canonical_folder = candidate.canonicalize().map_err(|e| e.to_string())?;
         if !canonical_folder.starts_with(&canonical_root) {
             return Err("Path traversal denied".into());
         }
@@ -611,8 +669,198 @@ fn delete_stl_file(root: String, relative_path: String) -> Result<(), String> {
     fs::remove_file(&file_path).map_err(|e| e.to_string())
 }
 
+// ── Trash ────────────────────────────────────────────────────────────────
+// Deletes are reversible: files move to `<root>/.trash/<batch>/<relative path>`
+// so the original folder structure and name can be restored verbatim. The
+// library scanner and folder listing skip dotfolders, so trashed files never
+// reappear as library content.
+
+const TRASH_DIR_NAME: &str = ".trash";
+
+fn trash_root(root: &Path) -> PathBuf {
+    root.join(TRASH_DIR_NAME)
+}
+
+fn new_trash_batch_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    format!("{millis}")
+}
+
+fn is_safe_segment(value: &str) -> bool {
+    !value.is_empty() && !value.contains('/') && !value.contains('\\') && value != ".." && value != "."
+}
+
+/// Relative path inside `.trash`, i.e. `<batch>/<original relative path>`.
+fn trash_id_for(batch: &str, relative: &Path) -> String {
+    format!("{batch}/{}", relative.to_string_lossy().replace('\\', "/"))
+}
+
 #[tauri::command]
-fn move_stl_file(root: String, relative_path: String, dest_folder: String) -> Result<String, String> {
+fn trash_stl_file(
+    root: String,
+    relative_path: String,
+    batch_id: Option<String>,
+) -> Result<String, String> {
+    let file_path = canonical_stl_path(&root, &relative_path)?;
+    let canonical_root = PathBuf::from(&root)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let relative = file_path
+        .strip_prefix(&canonical_root)
+        .map_err(|_| "Invalid file path".to_string())?
+        .to_path_buf();
+
+    let batch = match batch_id {
+        Some(id) if is_safe_segment(&id) => id,
+        Some(_) => return Err("Invalid trash batch id".into()),
+        None => new_trash_batch_id(),
+    };
+
+    let dest = trash_root(&canonical_root).join(&batch).join(&relative);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if dest.exists() {
+        return Err("A file with that name is already in the trash".into());
+    }
+
+    fs::rename(&file_path, &dest).map_err(|e| e.to_string())?;
+    Ok(trash_id_for(&batch, &relative))
+}
+
+fn split_trash_id(trash_id: &str) -> Result<(String, String), String> {
+    let normalized = trash_id.replace('\\', "/");
+    let (batch, relative) = normalized
+        .split_once('/')
+        .ok_or_else(|| "Invalid trash entry".to_string())?;
+    if !is_safe_segment(batch) {
+        return Err("Invalid trash entry".into());
+    }
+    let parts: Vec<&str> = relative.split('/').collect();
+    if parts.is_empty() || parts.iter().any(|part| !is_safe_segment(part)) {
+        return Err("Invalid trash entry".into());
+    }
+    Ok((batch.to_string(), relative.to_string()))
+}
+
+#[tauri::command]
+fn restore_trashed_file(root: String, trash_id: String) -> Result<String, String> {
+    let canonical_root = PathBuf::from(&root)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let (batch, relative) = split_trash_id(&trash_id)?;
+
+    let src = trash_root(&canonical_root).join(&batch).join(&relative);
+    if !src.is_file() {
+        return Err("That file is no longer in the trash".into());
+    }
+
+    let dest = canonical_root.join(&relative);
+    if !dest.starts_with(&canonical_root) {
+        return Err("Path traversal denied".into());
+    }
+    if dest.exists() {
+        return Err("A file with that name already exists in the library".into());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+    // Remove now-empty batch folders (deletion is usually one file per batch).
+    if let Some(parent) = src.parent() {
+        prune_empty_trash_dirs(parent, &trash_root(&canonical_root));
+    }
+    Ok(relative)
+}
+
+fn prune_empty_trash_dirs(mut dir: &Path, trash: &Path) {
+    while dir.starts_with(trash) && dir != trash {
+        if fs::remove_dir(dir).is_err() {
+            return;
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent,
+            None => return,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TrashEntry {
+    trash_id: String,
+    original_path: String,
+    size: u64,
+    deleted_ms: u64,
+}
+
+fn collect_trash_entries(trash: &Path, current: &Path, out: &mut Vec<TrashEntry>) -> Result<(), String> {
+    let entries = fs::read_dir(current).map_err(|e| e.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_trash_entries(trash, &path, out)?;
+            continue;
+        }
+        if !model_file::is_model_file(&path) {
+            continue;
+        }
+        let trash_id = path
+            .strip_prefix(trash)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let (batch, original_path) = trash_id
+            .split_once('/')
+            .map(|(batch, rest)| (batch.to_string(), rest.to_string()))
+            .unwrap_or_else(|| (String::new(), trash_id.clone()));
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        out.push(TrashEntry {
+            trash_id,
+            original_path,
+            size: meta.len(),
+            // Batch ids are the deletion timestamp in millis.
+            deleted_ms: batch.parse::<u64>().unwrap_or(0),
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_trashed_files(root: String) -> Result<Vec<TrashEntry>, String> {
+    let trash = trash_root(&PathBuf::from(&root));
+    if !trash.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    collect_trash_entries(&trash, &trash, &mut entries)?;
+    entries.sort_by(|a, b| b.deleted_ms.cmp(&a.deleted_ms));
+    Ok(entries)
+}
+
+#[tauri::command]
+fn empty_trash(root: String) -> Result<u64, String> {
+    let trash = trash_root(&PathBuf::from(&root));
+    if !trash.is_dir() {
+        return Ok(0);
+    }
+    let mut entries = Vec::new();
+    collect_trash_entries(&trash, &trash, &mut entries)?;
+    fs::remove_dir_all(&trash).map_err(|e| e.to_string())?;
+    Ok(entries.len() as u64)
+}
+
+#[tauri::command]
+fn move_stl_file(
+    root: String,
+    relative_path: String,
+    dest_folder: String,
+) -> Result<String, String> {
     let file_path = canonical_stl_path(&root, &relative_path)?;
     let file_name = file_path
         .file_name()
@@ -626,7 +874,7 @@ fn move_stl_file(root: String, relative_path: String, dest_folder: String) -> Re
     };
 
     let canonical_root = root_path.canonicalize().map_err(|e| e.to_string())?;
-    let canonical_dest = dest_dir.canonicalize().unwrap_or_else(|_| dest_dir.clone());
+    let canonical_dest = canonicalize_allow_missing(&dest_dir);
     if !canonical_dest.starts_with(&canonical_root) {
         return Err("Destination outside library".into());
     }
@@ -647,6 +895,76 @@ fn move_stl_file(root: String, relative_path: String, dest_folder: String) -> Re
     } else {
         format!("{}/{}", dest_folder, file_name.to_string_lossy())
     };
+    Ok(new_rel)
+}
+
+fn validate_rename_name(new_name: &str) -> Result<String, String> {
+    let name = new_name.trim();
+    if name.is_empty() {
+        return Err("File name is required".into());
+    }
+    if name == "." || name == ".." {
+        return Err("Invalid file name".into());
+    }
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("File name must be a single path segment".into());
+    }
+    Ok(name.to_string())
+}
+
+fn resolve_rename_file_name(new_name: &str, original: &Path) -> Result<String, String> {
+    let name = validate_rename_name(new_name)?;
+    let candidate = Path::new(&name);
+    if model_file::is_model_file(candidate) {
+        return Ok(name);
+    }
+    if candidate.extension().is_some() {
+        return Err("Name must use a .stl or .3mf extension".into());
+    }
+    match original.extension().and_then(|e| e.to_str()) {
+        Some(ext) => Ok(format!("{name}.{ext}")),
+        None => Ok(name),
+    }
+}
+
+#[tauri::command]
+fn rename_stl_file(
+    root: String,
+    relative_path: String,
+    new_name: String,
+) -> Result<String, String> {
+    let file_path = canonical_stl_path(&root, &relative_path)?;
+    let dest_name = resolve_rename_file_name(&new_name, &file_path)?;
+
+    let dest_dir = file_path
+        .parent()
+        .ok_or_else(|| "Invalid file path".to_string())?;
+    let new_path = dest_dir.join(&dest_name);
+
+    let root_path = PathBuf::from(&root);
+    let canonical_root = root_path.canonicalize().map_err(|e| e.to_string())?;
+    if !new_path.starts_with(&canonical_root) {
+        return Err("Path traversal denied".into());
+    }
+
+    let parent_rel = relative_parent(&relative_path);
+    let new_rel = if parent_rel.is_empty() {
+        dest_name.clone()
+    } else {
+        format!("{parent_rel}/{dest_name}")
+    };
+
+    if new_path.exists() {
+        let same_file = file_path.canonicalize().ok() == new_path.canonicalize().ok();
+        if !same_file {
+            return Err("A file with that name already exists in the destination".into());
+        }
+        if file_path.file_name() == new_path.file_name() {
+            return Ok(new_rel);
+        }
+    }
+
+    fs::rename(&file_path, &new_path).map_err(|e| e.to_string())?;
     Ok(new_rel)
 }
 
@@ -717,7 +1035,7 @@ fn create_folder_with_items(
     };
     let dest_dir = root_path.join(&dest_folder);
 
-    let canonical_dest = dest_dir.canonicalize().unwrap_or_else(|_| dest_dir.clone());
+    let canonical_dest = canonicalize_allow_missing(&dest_dir);
     if !canonical_dest.starts_with(&canonical_root) {
         return Err("Destination outside library".into());
     }
@@ -747,6 +1065,10 @@ fn collect_folders(current: &Path, root: &Path, folders: &mut Vec<String>) -> Re
     let entries = fs::read_dir(current).map_err(|e| e.to_string())?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
+        // Keep `.trash` (and other dotfolders) out of "Move to" targets.
+        if is_hidden_entry(&entry) {
+            continue;
+        }
         let path = entry.path();
         if path.is_dir() {
             let rel = path
@@ -787,20 +1109,26 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            let paths = open_import::collect_stl_args(&argv);
+            let paths = open_import::collect_model_args(&argv);
             push_pending_opens(&app, paths);
         }));
     }
 
     builder
         .setup(|app| {
-            let paths = open_import::collect_stl_args(&std::env::args().collect::<Vec<_>>());
+            // Overlay title bar is macOS-only. Other platforms keep the custom frame.
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+            }
+            let paths = open_import::collect_model_args(&std::env::args().collect::<Vec<_>>());
             push_pending_opens(&app.handle(), paths);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             scan_stl_folder,
             read_stl_file,
+            read_preview_mesh,
             hash_stl_file,
             folder_exists,
             open_in_bambu_studio,
@@ -808,7 +1136,12 @@ pub fn run() {
             reveal_in_file_manager,
             reveal_folder_in_file_manager,
             delete_stl_file,
+            trash_stl_file,
+            restore_trashed_file,
+            list_trashed_files,
+            empty_trash,
             move_stl_file,
+            rename_stl_file,
             create_folder_with_items,
             list_library_folders,
             start_folder_watch,
@@ -818,8 +1151,20 @@ pub fn run() {
             open_import::import_opened_stls,
             take_pending_open_paths,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| match event {
+            // Fusion's Print Utility (and Finder Open With) deliver the file
+            // through the macOS open-document event, not argv.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let paths = open_import::filter_model_paths(
+                    urls.into_iter().filter_map(|url| url.to_file_path().ok()),
+                );
+                push_pending_opens(app_handle, paths);
+            }
+            _ => {}
+        });
 }
 
 #[cfg(test)]
@@ -910,8 +1255,13 @@ mod create_folder_with_items_tests {
         fs::write(root.join("solo.stl"), b"solo").unwrap();
         let root_s = root.to_string_lossy().into_owned();
 
-        assert!(create_folder_with_items(root_s.clone(), vec!["solo.stl".into()], "  ".into()).is_err());
-        assert!(create_folder_with_items(root_s.clone(), vec!["solo.stl".into()], "a/b".into()).is_err());
+        assert!(
+            create_folder_with_items(root_s.clone(), vec!["solo.stl".into()], "  ".into()).is_err()
+        );
+        assert!(
+            create_folder_with_items(root_s.clone(), vec!["solo.stl".into()], "a/b".into())
+                .is_err()
+        );
         assert!(create_folder_with_items(root_s, vec!["solo.stl".into()], "..".into()).is_err());
         let _ = fs::remove_dir_all(&root);
     }
@@ -988,34 +1338,29 @@ mod create_folder_with_items_tests {
     #[test]
     fn resolve_library_file_paths_rejects_when_all_invalid() {
         let root = temp_library("resolve-all-bad");
-        let err = resolve_library_file_paths(
-            &root.to_string_lossy(),
-            &["missing.stl".into()],
-        )
-        .unwrap_err();
+        let err = resolve_library_file_paths(&root.to_string_lossy(), &["missing.stl".into()])
+            .unwrap_err();
         assert!(err.to_lowercase().contains("no"));
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn path_args_from_files_preserves_order() {
-        let files = vec![
-            PathBuf::from("/tmp/a.stl"),
-            PathBuf::from("/tmp/b.stl"),
-        ];
+        let files = vec![PathBuf::from("/tmp/a.stl"), PathBuf::from("/tmp/b.stl")];
         let args = path_strings(&files);
-        assert_eq!(args, vec!["/tmp/a.stl".to_string(), "/tmp/b.stl".to_string()]);
+        assert_eq!(
+            args,
+            vec!["/tmp/a.stl".to_string(), "/tmp/b.stl".to_string()]
+        );
     }
 
     #[test]
     fn absolute_paths_for_drag_returns_strings() {
         let root = temp_library("drag-paths");
         fs::write(root.join("a.stl"), b"a").unwrap();
-        let paths = absolute_paths_for_drag(
-            root.to_string_lossy().into_owned(),
-            vec!["a.stl".into()],
-        )
-        .unwrap();
+        let paths =
+            absolute_paths_for_drag(root.to_string_lossy().into_owned(), vec!["a.stl".into()])
+                .unwrap();
         assert_eq!(paths.len(), 1);
         assert!(PathBuf::from(&paths[0]).is_file());
         let _ = fs::remove_dir_all(&root);
@@ -1023,21 +1368,14 @@ mod create_folder_with_items_tests {
 
     #[test]
     fn open_in_bambu_studio_errors_when_root_missing() {
-        let err = open_in_bambu_studio(
-            "/no/such/library".into(),
-            vec!["a.stl".into()],
-        )
-        .unwrap_err();
+        let err =
+            open_in_bambu_studio("/no/such/library".into(), vec!["a.stl".into()]).unwrap_err();
         assert!(!err.is_empty());
     }
 
     #[test]
     fn open_in_prusaslicer_errors_when_root_missing() {
-        let err = open_in_prusaslicer(
-            "/no/such/library".into(),
-            vec!["a.stl".into()],
-        )
-        .unwrap_err();
+        let err = open_in_prusaslicer("/no/such/library".into(), vec!["a.stl".into()]).unwrap_err();
         assert!(!err.is_empty());
     }
 
@@ -1048,4 +1386,275 @@ mod create_folder_with_items_tests {
         assert!(err.to_lowercase().contains("no"));
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn scan_stl_folder_lists_stl_and_3mf() {
+        let root = temp_library("scan-mixed");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        fs::create_dir_all(root.join("Parts")).unwrap();
+        fs::write(root.join("Parts/b.3mf"), b"b").unwrap();
+        fs::write(root.join("notes.txt"), b"nope").unwrap();
+
+        let files = scan_stl_folder(root.to_string_lossy().into_owned()).unwrap();
+        let mut ids: Vec<_> = files.iter().map(|f| f.id.clone()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["Parts/b.3mf".to_string(), "a.stl".to_string()]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn move_and_delete_3mf_like_stl() {
+        let root = temp_library("move-3mf");
+        fs::write(root.join("model.3mf"), b"archive").unwrap();
+        fs::create_dir_all(root.join("Parts")).unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let moved = move_stl_file(root_s.clone(), "model.3mf".into(), "Parts".into()).unwrap();
+        assert_eq!(moved, "Parts/model.3mf");
+        assert!(root.join("Parts/model.3mf").is_file());
+        assert!(!root.join("model.3mf").exists());
+
+        delete_stl_file(root_s, "Parts/model.3mf".into()).unwrap();
+        assert!(!root.join("Parts/model.3mf").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_preview_mesh_returns_stl_bytes() {
+        let root = temp_library("preview-stl");
+        fs::write(root.join("part.stl"), b"solid part").unwrap();
+        let bytes = read_preview_mesh(root.to_string_lossy().into_owned(), "part.stl".into(), None)
+            .unwrap();
+        assert_eq!(bytes, b"solid part");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_library_file_paths_accepts_3mf() {
+        let root = temp_library("resolve-3mf");
+        fs::write(root.join("model.3mf"), b"archive").unwrap();
+        let paths =
+            resolve_library_file_paths(&root.to_string_lossy(), &["model.3mf".into()]).unwrap();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].ends_with("model.3mf"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_stl_file_in_nested_folder() {
+        let root = temp_library("rename-nested");
+        let parts = root.join("Parts");
+        fs::create_dir_all(&parts).unwrap();
+        fs::write(parts.join("a.stl"), b"solid a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let renamed = rename_stl_file(root_s, "Parts/a.stl".into(), "bracket".into()).unwrap();
+        assert_eq!(renamed, "Parts/bracket.stl");
+        assert!(root.join("Parts/bracket.stl").is_file());
+        assert!(!parts.join("a.stl").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_stl_file_rejects_existing_name() {
+        let root = temp_library("rename-clash");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        fs::write(root.join("b.stl"), b"b").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let err = rename_stl_file(root_s, "a.stl".into(), "b.stl".into()).unwrap_err();
+        assert!(err.contains("already exists"));
+        assert!(root.join("a.stl").is_file());
+        assert!(root.join("b.stl").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_stl_file_rejects_path_traversal_name() {
+        let root = temp_library("rename-escape");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let err = rename_stl_file(root_s, "a.stl".into(), "../evil.stl".into()).unwrap_err();
+        assert!(
+            err.to_lowercase().contains("segment")
+                || err.to_lowercase().contains("invalid")
+                || err.to_lowercase().contains("traversal")
+        );
+        assert!(root.join("a.stl").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_stl_file_rejects_non_model_extension() {
+        let root = temp_library("rename-ext");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let err = rename_stl_file(root_s, "a.stl".into(), "notes.txt".into()).unwrap_err();
+        assert!(err.to_lowercase().contains("extension"));
+        assert!(root.join("a.stl").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_3mf_preserves_extension_when_omitted() {
+        let root = temp_library("rename-3mf");
+        fs::create_dir_all(root.join("Parts")).unwrap();
+        fs::write(root.join("Parts/model.3mf"), b"archive").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let renamed = rename_stl_file(root_s, "Parts/model.3mf".into(), "other".into()).unwrap();
+        assert_eq!(renamed, "Parts/other.3mf");
+        assert!(root.join("Parts/other.3mf").is_file());
+        assert!(!root.join("Parts/model.3mf").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
+
+#[cfg(test)]
+mod trash_tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_library(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("stl-lib-trash-{label}-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn trash_hides_file_from_scan_and_folder_listing() {
+        let root = temp_library("hidden");
+        fs::create_dir_all(root.join("Parts")).unwrap();
+        fs::write(root.join("Parts/a.stl"), b"solid a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let id = trash_stl_file(root_s.clone(), "Parts/a.stl".into(), Some("1000".into())).unwrap();
+        assert_eq!(id, "1000/Parts/a.stl");
+        assert!(!root.join("Parts/a.stl").exists());
+        assert!(root.join(".trash/1000/Parts/a.stl").is_file());
+
+        let scanned = scan_stl_folder(root_s.clone()).unwrap();
+        assert!(scanned.is_empty(), "trashed files must not appear in the library");
+
+        let folders = list_library_folders(root_s).unwrap();
+        assert!(!folders.iter().any(|f| f.contains(".trash")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_returns_file_to_original_path() {
+        let root = temp_library("restore");
+        fs::create_dir_all(root.join("Parts")).unwrap();
+        fs::write(root.join("Parts/a.stl"), b"solid a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let id = trash_stl_file(root_s.clone(), "Parts/a.stl".into(), Some("1000".into())).unwrap();
+        let restored = restore_trashed_file(root_s.clone(), id).unwrap();
+
+        assert_eq!(restored, "Parts/a.stl");
+        assert_eq!(fs::read(root.join("Parts/a.stl")).unwrap(), b"solid a");
+        assert!(!root.join(".trash/1000").exists(), "empty batch dir is cleaned up");
+        assert_eq!(scan_stl_folder(root_s).unwrap().len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_refuses_to_overwrite_an_existing_file() {
+        let root = temp_library("clobber");
+        fs::write(root.join("a.stl"), b"old").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let id = trash_stl_file(root_s.clone(), "a.stl".into(), Some("1000".into())).unwrap();
+        fs::write(root.join("a.stl"), b"new").unwrap();
+
+        let err = restore_trashed_file(root_s, id).unwrap_err();
+        assert!(err.contains("already exists"));
+        assert_eq!(fs::read(root.join("a.stl")).unwrap(), b"new");
+        assert!(root.join(".trash/1000/a.stl").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trash_groups_a_batch_and_lists_newest_first() {
+        let root = temp_library("batch");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        fs::write(root.join("b.stl"), b"b").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        trash_stl_file(root_s.clone(), "a.stl".into(), Some("1000".into())).unwrap();
+        trash_stl_file(root_s.clone(), "b.stl".into(), Some("2000".into())).unwrap();
+
+        let entries = list_trashed_files(root_s.clone()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].deleted_ms, 2000);
+        assert_eq!(entries[0].original_path, "b.stl");
+        assert_eq!(entries[1].original_path, "a.stl");
+
+        let removed = empty_trash(root_s.clone()).unwrap();
+        assert_eq!(removed, 2);
+        assert!(!root.join(".trash").exists());
+        assert!(list_trashed_files(root_s).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_rejects_path_traversal() {
+        let root = temp_library("traversal");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let err = restore_trashed_file(root_s.clone(), "../evil.stl".into()).unwrap_err();
+        assert!(err.to_lowercase().contains("invalid"));
+
+        let err = restore_trashed_file(root_s, "1000/../../evil.stl".into()).unwrap_err();
+        assert!(err.to_lowercase().contains("invalid"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trashed_file_cannot_be_treated_as_library_file() {
+        let root = temp_library("guard");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let id = trash_stl_file(root_s.clone(), "a.stl".into(), Some("1000".into())).unwrap();
+        // `id` is relative to the trash root; as a library path it is `.trash/<id>`.
+        let err = canonical_stl_path(&root_s, &format!(".trash/{id}")).unwrap_err();
+        assert!(err.to_lowercase().contains("trash"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trash_rejects_batch_id_with_path_separator() {        let root = temp_library("batch-id");
+        fs::write(root.join("a.stl"), b"a").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        let err = trash_stl_file(root_s, "a.stl".into(), Some("../1000".into())).unwrap_err();
+        assert!(err.to_lowercase().contains("invalid"));
+        assert!(root.join("a.stl").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+

@@ -18,24 +18,26 @@
     :root,
     [data-theme="dark"] {
       color-scheme: dark;
-      --bg: #0f1117;
-      --surface: #1a1d27;
-      --surface2: #242836;
-      --border: #2e3344;
-      --text: #e8eaef;
-      --muted: #8b93a7;
-      --accent: #6c9eff;
-      --accent-dim: #4a7ad4;
-      --success: #5dd39e;
-      --tag-bg: #2a3050;
+      /* macOS dark mode: systemGray6/5/4, label colors, systemBlue */
+      --bg: #1c1c1e;
+      --surface: #2c2c2e;
+      --surface2: #3a3a3c;
+      --border: rgba(255, 255, 255, 0.12);
+      --hover: #48484a;
+      --text: rgba(255, 255, 255, 0.85);
+      --muted: rgba(235, 235, 245, 0.6);
+      --accent: #0a84ff;
+      --accent-dim: #409cff;
+      --success: #30d158;
+      --tag-bg: #3a3a3c;
       --radius: 10px;
-      --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
-      --preview-bg: #12151e;
-      --preview-gradient: linear-gradient(145deg, #141824 0%, #1e2230 100%);
-      --overlay: rgba(15, 17, 23, 0.6);
-      --primary-text: #0f1117;
-      --marquee-fill: rgba(108, 158, 255, 0.12);
-      --modal-backdrop: rgba(0, 0, 0, 0.65);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      --preview-bg: #161618;
+      --preview-gradient: linear-gradient(180deg, #1c1c1e 0%, #161618 100%);
+      --overlay: rgba(28, 28, 30, 0.72);
+      --primary-text: #ffffff;
+      --marquee-fill: rgba(10, 132, 255, 0.24);
+      --modal-backdrop: rgba(0, 0, 0, 0.48);
     }
 
     [data-theme="light"] {
@@ -44,6 +46,7 @@
       --surface: #ffffff;
       --surface2: #eef0f5;
       --border: #d5dae6;
+      --hover: #d5dae6;
       --text: #1a1f2e;
       --muted: #6b7288;
       --accent: #3b6fd4;
@@ -61,11 +64,18 @@
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
+    html, body {
+      height: 100%;
+      overflow: hidden;
+    }
+
     body {
-      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
       background: var(--bg);
       color: var(--text);
-      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
       line-height: 1.5;
       user-select: none;
       -webkit-user-select: none;
@@ -91,9 +101,9 @@
       padding: 0;
       border-bottom: 1px solid var(--border);
       background: var(--surface);
-      position: sticky;
-      top: 0;
+      position: relative;
       z-index: 10;
+      flex-shrink: 0;
       min-height: 52px;
     }
 
@@ -281,12 +291,25 @@
       app-region: no-drag;
     }
 
-    .header-logo {
-      height: 1.75rem;
-      width: auto;
+    /* Native macOS window frame: leave room for the system traffic lights. */
+    body.tauri.native-frame header {
+      padding-left: 78px;
+    }
+
+    body.tauri.native-frame .window-controls {
+      display: none;
+    }
+
+    .titlebar-main h1 {
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
       flex-shrink: 0;
-      display: block;
-      object-fit: contain;
+    }
+
+    .titlebar-main h1 span {
+      color: var(--accent);
     }
 
     button, .btn {
@@ -301,7 +324,7 @@
     }
 
     button:hover:not(:disabled), .btn:hover {
-      background: var(--border);
+      background: var(--hover);
       border-color: var(--muted);
     }
 
@@ -313,9 +336,31 @@
     }
 
     #themeToggle {
-      padding: 0.45rem 0.65rem;
-      font-size: 1rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.4rem;
       line-height: 1;
+    }
+
+    #themeToggle svg {
+      display: block;
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+
+    #settingsBtn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.4rem;
+      line-height: 1;
+    }
+
+    #settingsBtn svg {
+      display: block;
+      width: 1.25rem;
+      height: 1.25rem;
     }
 
     button.primary:hover:not(:disabled) {
@@ -325,29 +370,21 @@
 
     button:disabled { opacity: 0.45; cursor: not-allowed; }
 
-    .folder-path {
-      font-size: 0.8rem;
-      color: var(--muted);
-      max-width: 280px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
     .layout {
       display: grid;
       grid-template-columns: 240px 1fr;
-      min-height: calc(100vh - 52px);
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
       transition: grid-template-columns 0.2s ease;
     }
 
     aside {
       border-right: 1px solid var(--border);
-      padding: 1rem;
+      padding: 1rem 1rem 3.25rem;
       background: var(--surface);
-      position: sticky;
-      top: 52px;
-      height: calc(100vh - 52px);
+      height: 100%;
+      min-height: 0;
       overflow-y: auto;
       overflow-x: hidden;
       z-index: 5;
@@ -376,16 +413,42 @@
     body.sidebar-collapsed.drag-active aside,
     body.sidebar-collapsed.sidebar-drag-open aside {
       width: auto;
-      padding: 1rem;
+      padding: 1rem 1rem 3.25rem;
       border-right-color: var(--border);
       overflow-y: auto;
       pointer-events: auto;
     }
 
-    #sidebarToggle {
-      padding: 0.45rem 0.65rem;
-      font-size: 0.95rem;
+    .sidebar-toggle {
+      position: fixed;
+      left: 0.7rem;
+      bottom: 0.7rem;
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2rem;
+      height: 2rem;
+      padding: 0;
       line-height: 1;
+    }
+
+    .sidebar-toggle svg {
+      display: block;
+      width: 1.1rem;
+      height: 1.1rem;
+    }
+
+    .sidebar-toggle .icon-expand {
+      display: none;
+    }
+
+    body.sidebar-collapsed .sidebar-toggle .icon-collapse {
+      display: none;
+    }
+
+    body.sidebar-collapsed .sidebar-toggle .icon-expand {
+      display: block;
     }
 
     aside h2 {
@@ -429,7 +492,7 @@
     body.drag-active [data-drop] {
       outline: 2px dashed var(--accent);
       outline-offset: -2px;
-      background: rgba(59, 130, 246, 0.1);
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
     }
 
     body.drag-active .tag-chip[data-drop] {
@@ -557,20 +620,6 @@
       -webkit-user-select: none !important;
     }
 
-    aside h2.section-heading {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 0.5rem;
-    }
-
-    aside h2.section-heading .count {
-      font-size: 0.75rem;
-      font-weight: 500;
-      letter-spacing: normal;
-      text-transform: none;
-    }
-
     .inbox-section {
       margin-bottom: 1.25rem;
       padding-bottom: 1.25rem;
@@ -578,14 +627,14 @@
     }
 
     .inbox-section .inbox-btn.active {
-      background: #2a2840;
-      border-color: #9b8cff;
-      color: #b8aeff;
+      background: color-mix(in srgb, #5e5ce6 28%, var(--surface));
+      border-color: #5e5ce6;
+      color: #d2d1ff;
     }
 
     .inbox-section .count.inbox-pending {
-      background: #3d3560;
-      color: #c4b8ff;
+      background: color-mix(in srgb, #5e5ce6 42%, var(--surface2));
+      color: #d2d1ff;
     }
 
     .print-lists-section {
@@ -595,36 +644,36 @@
     }
 
     .print-lists-section .todo-btn.active {
-      background: #2a3020;
-      border-color: #8bc45a;
-      color: #a8e06a;
+      background: color-mix(in srgb, #30d158 24%, var(--surface));
+      border-color: #30d158;
+      color: #b6f5c8;
     }
 
     .print-lists-section .spare-btn.active {
-      background: #203028;
-      border-color: #5dd39e;
-      color: #7ee8b8;
+      background: color-mix(in srgb, #64d2ff 22%, var(--surface));
+      border-color: #64d2ff;
+      color: #c6efff;
     }
 
     .print-lists-section .count.todo-pending {
-      background: #3a4528;
-      color: #a8e06a;
+      background: color-mix(in srgb, #30d158 36%, var(--surface2));
+      color: #b6f5c8;
     }
 
     .print-lists-section .count.spare-count {
-      background: #284038;
-      color: #7ee8b8;
+      background: color-mix(in srgb, #64d2ff 32%, var(--surface2));
+      color: #c6efff;
     }
 
     .print-lists-section .fav-btn.active {
-      background: #302820;
-      border-color: #d4a84a;
-      color: #f0c060;
+      background: color-mix(in srgb, #ff9f0a 24%, var(--surface));
+      border-color: #ff9f0a;
+      color: #ffd59a;
     }
 
     .print-lists-section .count.fav-count {
-      background: #403028;
-      color: #f0c060;
+      background: color-mix(in srgb, #ff9f0a 36%, var(--surface2));
+      color: #ffd59a;
     }
 
     .print-lists-hint {
@@ -770,6 +819,17 @@
       font-size: 0.72rem;
       color: var(--muted);
       margin-top: 0.45rem;
+    }
+
+    .inbox-hint kbd,
+    .settings-section kbd {
+      display: inline-block;
+      padding: 0 0.28rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+      font-size: 0.68rem;
+      font-family: inherit;
     }
 
     .inbox-banner {
@@ -1015,7 +1075,9 @@
     main {
       padding: 1.25rem 1.5rem;
       position: relative;
-      min-height: calc(100vh - 52px);
+      min-height: 0;
+      height: 100%;
+      overflow: auto;
     }
 
     .toolbar {
@@ -1057,7 +1119,6 @@
     .toolbar-search {
       flex: 1 1 240px;
       min-width: 180px;
-      max-width: 420px;
     }
 
     .toolbar-search input[type="search"],
@@ -1108,6 +1169,66 @@
       background-size: 5px 5px, 5px 5px;
       background-repeat: no-repeat;
       padding-right: 1.6rem;
+    }
+
+    .sort-control .folders-on-top {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .sort-control .folders-on-top input {
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    .view-toggle {
+      display: inline-flex;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .view-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2rem;
+      height: 2rem;
+      padding: 0;
+      border: none;
+      border-radius: 0;
+      background: var(--bg);
+      color: var(--muted);
+    }
+
+    .view-toggle-btn + .view-toggle-btn {
+      border-left: 1px solid var(--border);
+    }
+
+    .view-toggle-btn:hover:not(:disabled) {
+      background: var(--surface2);
+      border-color: transparent;
+      color: var(--text);
+    }
+
+    .view-toggle-btn.active {
+      background: var(--tag-bg);
+      color: var(--accent);
+    }
+
+    .view-toggle-btn.active:hover:not(:disabled) {
+      background: var(--tag-bg);
+      border-color: transparent;
+      color: var(--accent);
+    }
+
+    .view-toggle-btn svg {
+      display: block;
     }
 
     .toolbar .stats {
@@ -1267,19 +1388,149 @@
       gap: 1rem;
     }
 
-    .folder-card {
-      cursor: pointer;
+    .grid.list-view {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
     }
 
-    .folder-card:hover {
-      border-color: var(--accent);
+    .grid.list-view .card {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 0.7rem;
+      padding: 0.3rem 0.5rem;
+      border-radius: 8px;
+    }
+
+    .grid.list-view .card-preview {
+      aspect-ratio: auto;
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+      border-radius: 6px;
+    }
+
+    .grid.list-view .inbox-badge,
+    .grid.list-view .dupe-badge {
+      display: none;
+    }
+
+    .grid.list-view .card-body {
+      flex: 1;
+      min-width: 0;
+      padding: 0.1rem 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto auto;
+      grid-template-rows: auto auto;
+      align-items: center;
+      column-gap: 0.75rem;
+      row-gap: 0.05rem;
+    }
+
+    .grid.list-view .card-name {
+      grid-column: 1;
+      grid-row: 1;
+      min-width: 0;
+    }
+
+    .grid.list-view .card-meta {
+      grid-column: 1;
+      grid-row: 2;
+      margin-top: 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .grid.list-view .card-print-history {
+      display: inline;
+      margin-top: 0;
+    }
+
+    .grid.list-view .card-print-history.has-prefix::before {
+      content: ' · ';
+    }
+
+    .grid.list-view .card-tags,
+    .grid.list-view .folder-card-tags {
+      display: flex;
+      flex-wrap: nowrap;
+      overflow: hidden;
+      margin-top: 0;
+      grid-column: 2;
+      grid-row: 1 / -1;
+      max-width: 240px;
+    }
+
+    .grid.list-view .folder-card-tag-row {
+      display: none;
+    }
+
+    .grid.list-view .card-date {
+      grid-column: 3;
+      grid-row: 1 / -1;
+      align-self: center;
+      justify-self: end;
+    }
+
+    .grid.list-view .card-actions {
+      margin-top: 0;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      grid-column: 4;
+      grid-row: 1 / -1;
+    }
+
+    .grid.list-view .card-actions button {
+      flex: 0 0 auto;
+    }
+
+    .grid.list-view .folder-preview-grid {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 2px;
+      padding: 0;
+      aspect-ratio: auto;
+      background: transparent;
+      border-radius: 6px;
+      overflow: visible;
+      flex-shrink: 0;
+    }
+
+    .grid.list-view .folder-mini-preview,
+    .grid.list-view .folder-preview-more {
+      width: 44px;
+      height: 44px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+
+    .grid.list-view .folder-preview-more {
+      font-size: 0.7rem;
+    }
+
+    .grid.list-view .dupe-group-header {
+      grid-column: auto;
+      margin-top: 0.55rem;
+      padding: 0.2rem 0.15rem;
+    }
+
+    .grid.list-view .dupe-group-header:first-child {
+      margin-top: 0;
+    }
+
+    .folder-card {
+      cursor: pointer;
     }
 
     .folder-preview-grid {
       display: grid;
       gap: 0;
       padding: 0;
-      background: var(--preview-gradient);
+      background: var(--preview-bg);
       overflow: hidden;
       border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
     }
@@ -1435,13 +1686,22 @@
       border-color: var(--accent);
     }
 
+    .card.triage-focus {
+      outline: 2px solid var(--accent);
+    }
+
     .card {
+      position: relative;
       background: var(--surface);
-      border: 1px solid var(--border);
+      border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
       border-radius: var(--radius);
       overflow: hidden;
       cursor: pointer;
       transition: border-color 0.15s;
+    }
+
+    .card.folder-card {
+      border-color: color-mix(in srgb, var(--text) 28%, var(--border));
     }
 
     .card:hover {
@@ -1450,7 +1710,7 @@
 
     .card-preview {
       aspect-ratio: 1;
-      background: var(--preview-gradient);
+      background: var(--preview-bg);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -1486,6 +1746,23 @@
 
     .card-body { padding: 0.75rem; }
 
+    .grid:not(.list-view) .card:not(.folder-card) .card-body {
+      padding-bottom: 1.65rem;
+    }
+
+    .card-date {
+      font-size: 0.72rem;
+      color: var(--muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .grid:not(.list-view) .card-date {
+      position: absolute;
+      right: 0.75rem;
+      bottom: 0.65rem;
+    }
+
     .card-name {
       font-size: 0.85rem;
       font-weight: 500;
@@ -1498,6 +1775,10 @@
       font-size: 0.72rem;
       color: var(--muted);
       margin-top: 0.2rem;
+    }
+
+    .card-print-history {
+      margin-top: 0.12rem;
     }
 
     .card-tags,
@@ -1532,6 +1813,57 @@
       width: min(520px, 100%);
       max-height: 85vh;
       grid-template-rows: auto 1fr auto;
+    }
+
+    .modal.shortcuts-modal {
+      width: min(440px, 100%);
+      max-height: 85vh;
+      grid-template-rows: auto 1fr;
+    }
+
+    .shortcuts-list {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+
+    .shortcuts-list th {
+      text-align: left;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 0.75rem 0 0.35rem;
+    }
+
+    .shortcuts-list tr:first-child th {
+      padding-top: 0;
+    }
+
+    .shortcuts-list td {
+      padding: 0.28rem 0.5rem 0.28rem 0;
+      vertical-align: baseline;
+      color: var(--text);
+    }
+
+    .shortcuts-list td:first-child {
+      width: 42%;
+      white-space: nowrap;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .shortcuts-list kbd {
+      display: inline-block;
+      min-width: 1.15em;
+      padding: 0.08rem 0.35rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+      font-size: 0.75rem;
+      font-family: inherit;
+      color: var(--text);
     }
 
     .settings-body {
@@ -1646,6 +1978,136 @@
       border-top: 1px solid var(--border);
     }
 
+    /* In-app dialog (replacement for window.alert / confirm / prompt) */
+    .modal.dialog-modal {
+      width: min(420px, 100%);
+    }
+
+    .dialog-body {
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+      padding: 1.25rem;
+      overflow-y: auto;
+      font-size: 0.88rem;
+      line-height: 1.45;
+      color: var(--text);
+    }
+
+    .dialog-body[hidden] {
+      display: none;
+    }
+
+    .dialog-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .dialog-body input[type="text"] {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 0.45rem 0.65rem;
+      font-size: 0.9rem;
+      font-family: inherit;
+    }
+
+    .dialog-body input[type="text"]:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .dialog-message,
+    .dialog-error {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .dialog-message[hidden],
+    .dialog-error[hidden] {
+      display: none;
+    }
+
+    .dialog-error {
+      color: #ff8080;
+      font-size: 0.8rem;
+    }
+
+    [data-theme="light"] .dialog-error {
+      color: #c03030;
+    }
+
+    .dialog-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      padding: 1rem 1.25rem;
+      border-top: 1px solid var(--border);
+    }
+
+    button.primary.danger {
+      background: #c03030;
+      border-color: #c03030;
+      color: #fff;
+    }
+
+    button.primary.danger:hover:not(:disabled) {
+      background: #a82828;
+      border-color: #a82828;
+    }
+
+    .action-toast {
+      position: fixed;
+      bottom: 1.25rem;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 160;
+      max-width: min(420px, calc(100% - 2rem));
+      padding: 0.55rem 0.9rem;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      font-size: 0.85rem;
+      color: var(--text);
+      animation: action-toast-in 0.2s ease;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      gap: 0.7rem;
+    }
+
+    /* Actionable toasts (e.g. Undo) must accept clicks. */
+    .action-toast.has-action {
+      pointer-events: auto;
+    }
+
+    .action-toast button {
+      border: none;
+      background: none;
+      color: var(--accent);
+      font: inherit;
+      font-weight: 600;
+      padding: 0.1rem 0.25rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .action-toast button:hover {
+      text-decoration: underline;
+    }
+
+    @keyframes action-toast-in {
+      from { opacity: 0; transform: translate(-50%, 8px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+
+    .action-toast[hidden] {
+      display: none;
+    }
+
     .import-toast {
       position: fixed;
       bottom: 1.25rem;
@@ -1751,6 +2213,29 @@
       display: block;
     }
 
+    .modal-preview-loading {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      background: var(--preview-bg);
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    .modal-preview-loading[hidden] {
+      display: none;
+    }
+
+    .modal-preview-loading .app-loading-spinner {
+      width: 1.75rem;
+      height: 1.75rem;
+    }
+
     .modal-nav {
       position: absolute;
       top: 50%;
@@ -1812,7 +2297,7 @@
       gap: 0;
       padding: 0;
       box-sizing: border-box;
-      background: var(--preview-gradient);
+      background: var(--preview-bg);
       overflow: hidden;
     }
 
@@ -1899,6 +2384,15 @@
       color: var(--muted);
     }
 
+    .modal-print-history {
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .modal-print-history[hidden] {
+      display: none;
+    }
+
     .modal-footer select,
     .modal-footer input[type="text"] {
       background: var(--bg);
@@ -1907,6 +2401,81 @@
       color: var(--text);
       padding: 0.35rem 0.5rem;
       font-size: 0.85rem;
+    }
+
+    .modal-notes {
+      padding: 0.5rem 1.25rem 0.6rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      background: var(--surface);
+    }
+
+    .modal-notes[hidden] {
+      display: none;
+    }
+
+    .modal-notes-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .modal-notes-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      align-items: center;
+    }
+
+    .modal-notes input[type="text"],
+    .modal-notes textarea {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 0.35rem 0.5rem;
+      font-size: 0.8rem;
+      font-family: inherit;
+    }
+
+    .modal-notes input[type="text"] {
+      flex: 1;
+      min-width: 6.5rem;
+    }
+
+    .modal-notes-source {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex: 2;
+      min-width: 10rem;
+    }
+
+    .modal-notes-source input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .modal-notes textarea {
+      width: 100%;
+      resize: vertical;
+      min-height: 2.5em;
+      max-height: 6.5em;
+      line-height: 1.4;
+    }
+
+    #modalOpenSource {
+      flex-shrink: 0;
+      padding: 0.3rem 0.5rem;
+      font-size: 0.72rem;
+      white-space: nowrap;
+    }
+
+    #modalOpenSource[hidden] {
+      display: none;
     }
 
     .modal-tags {
@@ -2107,7 +2676,30 @@
     }
 
     @media (max-width: 700px) {
-      .layout { grid-template-columns: 1fr; }
+      html, body {
+        height: auto;
+        overflow: auto;
+      }
+
+      body {
+        display: block;
+      }
+
+      .grid.list-view .card-meta,
+      .grid.list-view .card-tags,
+      .grid.list-view .folder-card-tags {
+        display: none;
+      }
+
+      .layout {
+        grid-template-columns: 1fr;
+        overflow: visible;
+        min-height: 0;
+      }
+      main {
+        height: auto;
+        overflow: visible;
+      }
       aside {
         position: static;
         height: auto;
@@ -2149,8 +2741,7 @@
       <button type="button" class="stoplight maximize" id="winMaximize" aria-label="Maximize"></button>
     </div>
     <div class="titlebar-main" id="titlebarMain">
-      <img class="header-logo" src="/assets/logo-transparent-horizontal.png" alt="STL Library" width="70" height="28" />
-      <span class="folder-path" id="folderPath" title="">No folder selected</span>
+      <h1><span>STL</span> Library</h1>
     </div>
     <div class="header-actions">
       <div class="split-btn" id="startNextPrintSplit" data-slicer="bambu">
@@ -2160,11 +2751,18 @@
         </button>
         <button type="button" class="split-btn-chevron" id="startNextPrintChevron" title="Choose slicer" aria-label="Choose slicer" aria-haspopup="menu" aria-expanded="false" disabled>▾</button>
       </div>
-      <button type="button" id="sidebarToggle" title="Toggle sidebar" aria-label="Toggle sidebar" aria-pressed="false">☰</button>
-      <button type="button" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
-      <button type="button" id="themeToggle" title="Toggle theme" aria-label="Toggle theme">☀</button>
-      <button id="pickFolderBtn" class="primary">Choose folder</button>
-      <button id="rescanBtn" disabled>Rescan</button>
+      <button type="button" id="themeToggle" title="Toggle theme" aria-label="Toggle theme">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2.8v2.2M12 19v2.2M2.8 12h2.2M19 12h2.2M5.4 5.4l1.55 1.55M17.05 17.05l1.55 1.55M18.6 5.4l-1.55 1.55M6.95 17.05L5.4 18.6"/>
+        </svg>
+      </button>
+      <button type="button" id="settingsBtn" title="Settings" aria-label="Settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </button>
     </div>
   </header>
 
@@ -2172,19 +2770,30 @@
     Your browser doesn't support the File System Access API. Use Chrome or Edge to pick a folder.
   </div>
 
+  <button type="button" class="sidebar-toggle" id="sidebarToggle" title="Hide sidebar" aria-label="Hide sidebar" aria-pressed="false">
+    <svg class="icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3.5" y="4" width="17" height="16" rx="2"/>
+      <path d="M9.5 4v16M13.5 9.5 11 12l2.5 2.5"/>
+    </svg>
+    <svg class="icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3.5" y="4" width="17" height="16" rx="2"/>
+      <path d="M9.5 4v16M14.5 9.5 17 12l-2.5 2.5"/>
+    </svg>
+  </button>
   <div class="layout">
     <aside>
       <div class="inbox-section" data-sidebar-section="inbox">
-        <h2 class="section-heading">
-          <span>Inbox</span>
-          <span class="count inbox-pending" id="countInbox">0</span>
-        </h2>
+        <h2>Inbox</h2>
         <ul class="filter-list">
           <li data-drop="inbox">
-            <button class="view-filter inbox-btn" data-category="inbox">Needs triage</button>
+            <button class="view-filter inbox-btn" data-category="inbox">
+              Needs triage
+              <span class="count inbox-pending" id="countInbox">0</span>
+            </button>
           </li>
         </ul>
         <p class="inbox-hint">Uncategorized and untagged models</p>
+        <p class="inbox-hint">Press <kbd>?</kbd> for keyboard shortcuts</p>
       </div>
 
       <div class="print-lists-section" data-sidebar-section="lists">
@@ -2218,7 +2827,9 @@
         <li><button class="view-filter active" data-category="all">All <span class="count" id="countAll">0</span></button></li>
         <li data-drop="category:"><button class="view-filter" data-category="uncategorized">Uncategorized <span class="count" id="countUncat">0</span></button></li>
         <li data-drop="category:printed"><button class="view-filter" data-category="printed">Printed <span class="count" id="countPrinted">0</span></button></li>
+        <li><button class="view-filter" data-category="printed-month">Last month <span class="count" id="countPrintedMonth">0</span></button></li>
         <li data-drop="category:wip"><button class="view-filter" data-category="wip">Work in progress <span class="count" id="countWip">0</span></button></li>
+        <li data-drop="category:archive"><button class="view-filter" data-category="archive">Archive <span class="count" id="countArchive">0</span></button></li>
         <li><button class="view-filter" data-category="duplicates">Duplicates <span class="count" id="countDupes">0</span></button></li>
       </ul>
       </div>
@@ -2263,6 +2874,30 @@
               <option value="size-desc">Largest</option>
               <option value="size-asc">Smallest</option>
             </select>
+            <label class="folders-on-top" title="Keep folders above models">
+              <input type="checkbox" id="foldersOnTop" checked />
+              Folders on top
+            </label>
+          </div>
+          <div class="view-toggle" id="viewToggle" role="group" aria-label="Library view">
+            <button type="button" class="view-toggle-btn active" id="viewGridBtn" title="Grid view" aria-pressed="true" aria-label="Grid view">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <rect x="1" y="1" width="6" height="6" rx="1"/>
+                <rect x="9" y="1" width="6" height="6" rx="1"/>
+                <rect x="1" y="9" width="6" height="6" rx="1"/>
+                <rect x="9" y="9" width="6" height="6" rx="1"/>
+              </svg>
+            </button>
+            <button type="button" class="view-toggle-btn" id="viewListBtn" title="List view" aria-pressed="false" aria-label="List view">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <rect x="1" y="2" width="3" height="3" rx="0.5"/>
+                <rect x="6" y="2.5" width="9" height="2" rx="0.5"/>
+                <rect x="1" y="6.5" width="3" height="3" rx="0.5"/>
+                <rect x="6" y="7" width="9" height="2" rx="0.5"/>
+                <rect x="1" y="11" width="3" height="3" rx="0.5"/>
+                <rect x="6" y="11.5" width="9" height="2" rx="0.5"/>
+              </svg>
+            </button>
           </div>
           <span class="stats" id="stats" hidden></span>
         </div>
@@ -2270,7 +2905,7 @@
 
       <div class="empty-state" id="emptyState">
         <h2>Pick a folder to get started</h2>
-        <p>Select a directory containing STL files. Previews are generated locally in your browser — nothing is uploaded.</p>
+        <p>Select a directory containing STL or 3MF files. Previews are generated locally in your browser — nothing is uploaded.</p>
         <button class="primary" id="pickFolderBtn2">Choose folder</button>
       </div>
 
@@ -2295,8 +2930,24 @@
       <div class="modal-viewport-wrap">
         <button type="button" class="modal-nav prev" id="modalPrev" title="Previous model" aria-label="Previous model">‹</button>
         <div class="modal-viewport" id="modalViewport"></div>
+        <div class="modal-preview-loading" id="modalPreviewLoading" hidden role="status" aria-live="polite">
+          <div class="app-loading-spinner" aria-hidden="true"></div>
+          <span>Loading preview…</span>
+        </div>
         <button type="button" class="modal-nav next" id="modalNext" title="Next model" aria-label="Next model">›</button>
         <span class="modal-nav-hint" id="modalNavHint" hidden></span>
+      </div>
+      <div class="modal-notes" id="modalNotesBlock" hidden>
+        <div class="modal-notes-label">Print notes</div>
+        <div class="modal-notes-row">
+          <input type="text" id="modalFilament" placeholder="Filament…" autocomplete="off" />
+          <input type="text" id="modalLayerHeight" placeholder="Layer height…" autocomplete="off" />
+          <div class="modal-notes-source">
+            <input type="text" id="modalSourceUrl" placeholder="Printables / MakerWorld URL…" autocomplete="off" />
+            <button type="button" id="modalOpenSource" hidden>Open link</button>
+          </div>
+        </div>
+        <textarea id="modalNotes" rows="2" placeholder="Warped on textured plate…"></textarea>
       </div>
       <div class="modal-footer">
         <label>Category</label>
@@ -2304,8 +2955,10 @@
           <option value="">Uncategorized</option>
           <option value="printed">Printed</option>
           <option value="wip">Work in progress</option>
+          <option value="archive">Archive</option>
           <option value="favorite">Favorite</option>
         </select>
+        <span class="modal-print-history" id="modalPrintHistory" hidden></span>
         <label>Tags</label>
         <input type="text" id="modalTagInput" placeholder="Add tag…" maxlength="32" />
         <div class="modal-tags" id="modalTags"></div>
@@ -2332,6 +2985,15 @@
       </div>
       <div class="settings-body">
         <section class="settings-section">
+          <h4>Library folder</h4>
+          <p>The folder STL Library reads models from. Rescan after files are added or removed outside the app.</p>
+          <div class="settings-row">
+            <span class="settings-path" id="libraryFolderPath" title="">No library folder selected</span>
+            <button type="button" id="changeLibraryBtn">Choose folder</button>
+            <button type="button" id="rescanLibraryBtn" disabled>Rescan</button>
+          </div>
+        </section>
+        <section class="settings-section">
           <h4>Sidebar</h4>
           <p>Show, hide, and reorder sidebar sections and list items.</p>
           <div class="sidebar-settings-block">
@@ -2341,6 +3003,19 @@
           <div class="sidebar-settings-block">
             <h5>Lists items</h5>
             <ul class="sidebar-order-list" id="sidebarListsItems"></ul>
+          </div>
+        </section>
+        <section class="settings-section">
+          <h4>Keyboard shortcuts</h4>
+          <p>Inbox triage keys, plus navigation. Press <kbd>?</kbd> from the library to open the same list.</p>
+          <button type="button" id="viewShortcutsBtn">View shortcuts</button>
+        </section>
+        <section class="settings-section">
+          <h4>Recently deleted</h4>
+          <p>Deleted models move to a hidden <strong>.trash</strong> folder inside your library. Use the Undo action right after deleting (or <kbd>⌘Z</kbd>) to restore them; emptying the trash removes them permanently.</p>
+          <div class="settings-row">
+            <span class="settings-path" id="trashStatus">Trash is empty</span>
+            <button type="button" id="emptyTrashBtn" disabled>Empty trash</button>
           </div>
         </section>
         <section class="settings-section">
@@ -2358,6 +3033,68 @@
         <button type="button" id="saveSettingsBtn" class="primary">Save</button>
       </div>
     </div>
+  </div>
+
+  <div class="modal-backdrop" id="shortcutsModal">
+    <div class="modal shortcuts-modal">
+      <div class="modal-header">
+        <h3>Keyboard shortcuts</h3>
+        <button type="button" id="closeShortcuts">Close</button>
+      </div>
+      <div class="settings-body">
+        <table class="shortcuts-list">
+          <thead>
+            <tr><th colspan="2">Inbox triage</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>j</kbd> / <kbd>↓</kbd></td><td>Next model</td></tr>
+            <tr><td><kbd>k</kbd> / <kbd>↑</kbd></td><td>Previous model</td></tr>
+            <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd></td><td>Open model</td></tr>
+            <tr><td><kbd>q</kbd></td><td>Mark as To print</td></tr>
+            <tr><td><kbd>e</kbd></td><td>Mark as Spare time</td></tr>
+            <tr><td><kbd>p</kbd></td><td>Mark as Printed</td></tr>
+            <tr><td><kbd>w</kbd></td><td>Mark as Work in progress</td></tr>
+            <tr><td><kbd>a</kbd></td><td>Mark as Archive</td></tr>
+            <tr><td><kbd>f</kbd></td><td>Mark as Favorite</td></tr>
+            <tr><td><kbd>u</kbd></td><td>Mark as Uncategorized</td></tr>
+            <tr><td><kbd>t</kbd></td><td>Add a tag</td></tr>
+            <tr><td><kbd>s</kbd></td><td>Skip</td></tr>
+          </tbody>
+          <thead>
+            <tr><th colspan="2">Anywhere</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>?</kbd></td><td>This list</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Close menu, dialog, or selection</td></tr>
+            <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Previous / next model in the viewer</td></tr>
+            <tr><td><kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd></td><td>Restore the last deleted models from the trash</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="dialogModal">
+    <form class="modal dialog-modal" id="dialogForm" novalidate>
+      <div class="modal-header">
+        <h3 id="dialogTitle">STL Library</h3>
+      </div>
+      <div class="dialog-body">
+        <label class="dialog-label" id="dialogLabel" for="dialogInput" hidden>Name</label>
+        <input type="text" id="dialogInput" autocomplete="off" spellcheck="false" hidden />
+        <p class="dialog-message" id="dialogMessage" hidden></p>
+        <p class="dialog-error" id="dialogError" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" id="dialogCancel">Cancel</button>
+        <button type="submit" class="primary" id="dialogSubmit">OK</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="action-toast" id="actionToast" hidden>
+    <span id="actionToastText"></span>
+    <button type="button" id="actionToastAction" hidden></button>
   </div>
 
   <div class="import-toast" id="importToast" hidden role="button" tabindex="0" title="Show imported files">

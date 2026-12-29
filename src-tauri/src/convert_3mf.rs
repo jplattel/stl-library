@@ -1,60 +1,36 @@
+use crate::model_file::{is_3mf, is_stl};
+use glam::Vec3;
 use lib3mf_core::archive::{find_model_path, ArchiveReader, ZipArchiver};
 use lib3mf_core::model::resolver::{PartResolver, ResolveOptions, ResolvedMesh};
+use lib3mf_core::model::Mesh;
 use lib3mf_core::parser::parse_model;
-use std::fs::{self, File};
-use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::Cursor;
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-/// Convert a .3mf into one or more binary .stl files under `library`/`parent_rel`.
-/// `parent_rel` is empty for library root, or e.g. `"UnzippedFolder"`.
-/// Returns library-relative paths (forward slashes) that were written.
-pub fn convert_3mf_to_library(
-    src: &Path,
-    library: &Path,
-    parent_rel: &str,
-) -> Result<Vec<String>, String> {
-    let meshes = load_resolved_meshes_with_retry(src)?;
-    if meshes.is_empty() {
-        return Err("3MF contains no printable meshes".into());
-    }
+/// Default triangle budget for 3MF preview STLs (modal).
+const DEFAULT_PREVIEW_TRIANGLES: u32 = 350_000;
 
-    let dest_dir = if parent_rel.is_empty() {
-        library.to_path_buf()
+/// Read bytes for thumbnail / modal preview.
+/// STL files are returned as-is; 3MF files are resolved and merged into one binary STL.
+/// `max_triangles` caps 3MF preview density so multi-part / high-res files stay interactive.
+pub fn preview_stl_bytes(src: &Path, max_triangles: Option<u32>) -> Result<Vec<u8>, String> {
+    if is_stl(src) {
+        std::fs::read(src).map_err(|e| e.to_string())
+    } else if is_3mf(src) {
+        preview_3mf_stl_bytes(src, max_triangles)
     } else {
-        let dir = library.join(parent_rel);
-        fs::create_dir_all(&dir).map_err(|e| format!("Create folder failed: {e}"))?;
-        dir
-    };
-
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("model");
-    let multi = meshes.len() > 1;
-    let mut written = Vec::with_capacity(meshes.len());
-
-    for (index, resolved) in meshes.iter().enumerate() {
-        let file_name = if multi {
-            format!("{stem}_{}.stl", index + 1)
-        } else {
-            format!("{stem}.stl")
-        };
-        let dest = unique_dest(&dest_dir, &file_name);
-        write_binary_stl(resolved, &dest)?;
-        let rel = dest
-            .strip_prefix(library)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| {
-                dest.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| file_name.clone())
-            });
-        written.push(rel);
+        Err("Unsupported preview type".into())
     }
+}
 
-    Ok(written)
+fn preview_3mf_stl_bytes(src: &Path, max_triangles: Option<u32>) -> Result<Vec<u8>, String> {
+    write_combined_binary_stl(
+        &load_resolved_meshes_with_retry(src)?,
+        max_triangles.unwrap_or(DEFAULT_PREVIEW_TRIANGLES),
+    )
 }
 
 fn load_resolved_meshes_with_retry(src: &Path) -> Result<Vec<ResolvedMesh>, String> {
@@ -65,10 +41,17 @@ fn load_resolved_meshes_with_retry(src: &Path) -> Result<Vec<ResolvedMesh>, Stri
         }
         match load_resolved_meshes(src) {
             Ok(meshes) => return Ok(meshes),
+            Err(err) if !is_retryable_3mf_error(&err) => return Err(err),
             Err(err) => last_err = err,
         }
     }
     Err(last_err)
+}
+
+fn is_retryable_3mf_error(err: &str) -> bool {
+    err.contains("Open 3MF failed")
+        || err.contains("Read 3MF model failed")
+        || err.contains("3MF model not found")
 }
 
 fn load_resolved_meshes(src: &Path) -> Result<Vec<ResolvedMesh>, String> {
@@ -88,80 +71,210 @@ fn load_resolved_meshes(src: &Path) -> Result<Vec<ResolvedMesh>, String> {
         .map_err(|e| format!("Resolve 3MF meshes failed: {e}"))
 }
 
-fn write_binary_stl(resolved: &ResolvedMesh, dest: &Path) -> Result<(), String> {
-    let mesh = &resolved.mesh;
-    let transform = resolved.transform;
-    let mut triangles: Vec<(glam::Vec3, glam::Vec3, glam::Vec3)> =
-        Vec::with_capacity(mesh.triangles.len());
-
-    for tri in &mesh.triangles {
-        let v1_local = mesh
-            .vertices
-            .get(tri.v1 as usize)
-            .ok_or_else(|| "Invalid triangle vertex index".to_string())?;
-        let v2_local = mesh
-            .vertices
-            .get(tri.v2 as usize)
-            .ok_or_else(|| "Invalid triangle vertex index".to_string())?;
-        let v3_local = mesh
-            .vertices
-            .get(tri.v3 as usize)
-            .ok_or_else(|| "Invalid triangle vertex index".to_string())?;
-
-        let v1 = transform.transform_point3(glam::Vec3::new(v1_local.x, v1_local.y, v1_local.z));
-        let v2 = transform.transform_point3(glam::Vec3::new(v2_local.x, v2_local.y, v2_local.z));
-        let v3 = transform.transform_point3(glam::Vec3::new(v3_local.x, v3_local.y, v3_local.z));
-        triangles.push((v1, v2, v3));
-    }
-
-    let mut out = File::create(dest).map_err(|e| format!("Create STL failed: {e}"))?;
-    out.write_all(&[0u8; 80])
-        .map_err(|e| format!("Write STL header failed: {e}"))?;
-    out.write_all(&(triangles.len() as u32).to_le_bytes())
-        .map_err(|e| format!("Write STL count failed: {e}"))?;
-
-    for (v1, v2, v3) in triangles {
-        write_f32_le(&mut out, 0.0)?;
-        write_f32_le(&mut out, 0.0)?;
-        write_f32_le(&mut out, 0.0)?;
-        write_vec3_le(&mut out, v1)?;
-        write_vec3_le(&mut out, v2)?;
-        write_vec3_le(&mut out, v3)?;
-        out.write_all(&0u16.to_le_bytes())
-            .map_err(|e| format!("Write STL attribute failed: {e}"))?;
-    }
-
-    Ok(())
+fn transformed_vertex(mesh: &Mesh, transform: glam::Mat4, index: u32) -> Result<Vec3, String> {
+    let v = mesh
+        .vertices
+        .get(index as usize)
+        .ok_or_else(|| "Invalid triangle vertex index".to_string())?;
+    Ok(transform.transform_point3(Vec3::new(v.x, v.y, v.z)))
 }
 
-fn write_vec3_le(out: &mut File, v: glam::Vec3) -> Result<(), String> {
-    write_f32_le(out, v.x)?;
-    write_f32_le(out, v.y)?;
-    write_f32_le(out, v.z)?;
-    Ok(())
+fn mesh_triangle_counts(meshes: &[ResolvedMesh]) -> Vec<usize> {
+    meshes.iter().map(|m| m.mesh.triangles.len()).collect()
 }
 
-fn write_f32_le(out: &mut File, value: f32) -> Result<(), String> {
-    out.write_all(&value.to_le_bytes())
-        .map_err(|e| format!("Write STL float failed: {e}"))
-}
-
-fn unique_dest(dest_dir: &Path, name: &str) -> PathBuf {
-    let dest = dest_dir.join(name);
-    if !dest.exists() {
-        return dest;
+/// Keep every part visible: each non-empty mesh gets a proportional slice of `budget`.
+fn triangles_to_keep(counts: &[usize], budget: usize) -> Vec<usize> {
+    let total: usize = counts.iter().sum();
+    if total == 0 || total <= budget {
+        return counts.to_vec();
     }
-    let path = Path::new(name);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("stl");
-    for i in 1..1000 {
-        let candidate = dest_dir.join(format!("{stem} ({i}).{ext}"));
-        if !candidate.exists() {
-            return candidate;
+    counts
+        .iter()
+        .map(|&count| {
+            if count == 0 {
+                0
+            } else {
+                ((count as u64 * budget as u64) / total as u64).max(1) as usize
+            }
+        })
+        .collect()
+}
+
+fn write_combined_binary_stl(
+    meshes: &[ResolvedMesh],
+    max_triangles: u32,
+) -> Result<Vec<u8>, String> {
+    let counts = mesh_triangle_counts(meshes);
+    let keep = triangles_to_keep(&counts, max_triangles.max(1) as usize);
+    let planned: usize = keep
+        .iter()
+        .copied()
+        .sum::<usize>()
+        .min(max_triangles.max(1) as usize);
+    if planned == 0 {
+        return Err("3MF contains no printable meshes".into());
+    }
+
+    let mut out = Vec::with_capacity(84 + planned * 50);
+    out.extend_from_slice(&[0u8; 80]);
+    out.extend_from_slice(&(planned as u32).to_le_bytes());
+
+    let mut written = 0usize;
+    for (resolved, &take) in meshes.iter().zip(keep.iter()) {
+        let n = resolved.mesh.triangles.len();
+        if take == 0 || n == 0 || written >= planned {
+            continue;
+        }
+        let take = take.min(planned - written);
+        for i in 0..take {
+            let idx = if take >= n { i } else { i * n / take };
+            let tri = &resolved.mesh.triangles[idx];
+            let v1 = transformed_vertex(&resolved.mesh, resolved.transform, tri.v1)?;
+            let v2 = transformed_vertex(&resolved.mesh, resolved.transform, tri.v2)?;
+            let v3 = transformed_vertex(&resolved.mesh, resolved.transform, tri.v3)?;
+            let normal = (v2 - v1).cross(v3 - v1).normalize_or_zero();
+            append_vec3_le(&mut out, normal);
+            append_vec3_le(&mut out, v1);
+            append_vec3_le(&mut out, v2);
+            append_vec3_le(&mut out, v3);
+            out.extend_from_slice(&0u16.to_le_bytes());
+            written += 1;
         }
     }
-    dest
+
+    let actual = written as u32;
+    out[80..84].copy_from_slice(&actual.to_le_bytes());
+    Ok(out)
+}
+
+fn append_vec3_le(out: &mut Vec<u8>, v: Vec3) {
+    append_f32_le(out, v.x);
+    append_f32_le(out, v.y);
+    append_f32_le(out, v.z);
+}
+
+fn append_f32_le(out: &mut Vec<u8>, value: f32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lib3mf_core::model::{BuildItem, Geometry, Mesh, Object, ObjectType, ResourceId};
+    use lib3mf_core::Model;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("stl-3mf-{label}-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn triangle_object(id: u32, origin_x: f32) -> Object {
+        let mut mesh = Mesh::new();
+        mesh.add_vertex(origin_x, 0.0, 0.0);
+        mesh.add_vertex(origin_x + 1.0, 0.0, 0.0);
+        mesh.add_vertex(origin_x, 1.0, 0.0);
+        mesh.add_triangle(0, 1, 2);
+        Object {
+            id: ResourceId(id),
+            object_type: ObjectType::Model,
+            name: None,
+            part_number: None,
+            uuid: None,
+            pid: None,
+            pindex: None,
+            thumbnail: None,
+            geometry: Geometry::Mesh(mesh),
+        }
+    }
+
+    fn write_test_3mf(path: &Path, object_count: u32) {
+        let mut model = Model::default();
+        for i in 0..object_count {
+            let id = i + 1;
+            model
+                .resources
+                .add_object(triangle_object(id, i as f32))
+                .unwrap();
+            model.build.items.push(BuildItem {
+                object_id: ResourceId(id),
+                uuid: None,
+                path: None,
+                part_number: None,
+                transform: glam::Mat4::IDENTITY,
+                printable: None,
+            });
+        }
+        let file = File::create(path).unwrap();
+        model.write(file).expect("write 3MF");
+    }
+
+    fn stl_triangle_count(bytes: &[u8]) -> u32 {
+        assert!(bytes.len() >= 84);
+        u32::from_le_bytes(bytes[80..84].try_into().unwrap())
+    }
+
+    #[test]
+    fn preview_multi_mesh_3mf_returns_combined_stl() {
+        let dir = temp_dir("multi");
+        let src = dir.join("model.3mf");
+        write_test_3mf(&src, 2);
+
+        let bytes = preview_3mf_stl_bytes(&src, None).unwrap();
+        assert!(!bytes.is_empty());
+        assert_eq!(stl_triangle_count(&bytes), 2);
+        assert_eq!(bytes.len(), 84 + 2 * 50);
+        let normal_z = f32::from_le_bytes(bytes[92..96].try_into().unwrap());
+        assert!(
+            normal_z.abs() > 0.9,
+            "preview faces need real normals so they light like an STL"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_3mf_respects_triangle_budget() {
+        let dir = temp_dir("budget");
+        let src = dir.join("model.3mf");
+        write_test_3mf(&src, 6);
+
+        let bytes = preview_3mf_stl_bytes(&src, Some(2)).unwrap();
+        assert_eq!(stl_triangle_count(&bytes), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_invalid_archive_errors() {
+        let dir = temp_dir("bad");
+        let src = dir.join("broken.3mf");
+        fs::write(&src, b"not a zip").unwrap();
+
+        let err = preview_3mf_stl_bytes(&src, None).unwrap_err();
+        assert!(
+            err.to_lowercase().contains("invalid") || err.to_lowercase().contains("3mf"),
+            "unexpected error: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_stl_bytes_reads_stl_as_is() {
+        let dir = temp_dir("stl");
+        let src = dir.join("part.stl");
+        fs::write(&src, b"solid part").unwrap();
+        assert_eq!(preview_stl_bytes(&src, None).unwrap(), b"solid part");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

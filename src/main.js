@@ -18,12 +18,15 @@ if (isTauri) {
     const DB_VERSION = 2;
     const THUMB_SIZE = 256;
     const FOLDER_PREVIEW_MAX = 6;
+    const LIST_FOLDER_PREVIEW_MAX = 5;
     const FOLDER_MINI_THUMB = 96;
     const THEME_KEY = 'stl-library-theme';
     const WATCH_SETTINGS_KEY = 'watchSettings';
     const SIDEBAR_LAYOUT_KEY = 'sidebarLayout';
     const SIDEBAR_COLLAPSED_KEY = 'stl-library-sidebar-collapsed';
     const SORT_KEY = 'stl-library-sort';
+    const SORT_PREFS_KEY = 'stl-library-sort-prefs';
+    const VIEW_KEY = 'stl-library-view';
     const NEXT_PRINT_SLICER_KEY = 'stl-library-next-print-slicer';
     const NEXT_PRINT_SLICERS = ['bambu', 'prusa'];
     const SORT_OPTIONS = {
@@ -34,6 +37,10 @@ if (isTauri) {
       'size-desc': 'Largest',
       'size-asc': 'Smallest',
     };
+    const DEFAULT_SORT_MODE = (() => {
+      const saved = localStorage.getItem(SORT_KEY);
+      return saved && SORT_OPTIONS[saved] ? saved : 'created-desc';
+    })();
     const DEFAULT_SIDEBAR_LAYOUT = {
       sections: [
         { id: 'inbox', visible: true },
@@ -64,6 +71,7 @@ if (isTauri) {
       { value: '', label: 'Uncategorized' },
       { value: 'printed', label: 'Printed' },
       { value: 'wip', label: 'Work in progress' },
+      { value: 'archive', label: 'Archive' },
       { value: 'favorite', label: 'Favorite' },
     ];
 
@@ -73,13 +81,15 @@ if (isTauri) {
     let rootPath = null;
     /** @type {Array<{id: string, name: string, path: string, size: number, handle?: FileSystemFileHandle}>} */
     let files = [];
-    /** @type {Record<string, {category: string, tags: string[]}>} */
+    /** @type {Record<string, {category: string, tags: string[], notes?: string, filament?: string, layerHeight?: string, sourceUrl?: string, printLog?: string[]}>} */
     let metadata = {};
     /** @type {Record<string, { tags: string[] }>} */
     let folderMetadata = {};
     /** @type {Set<string>} */
     let allTags = new Set();
     let activeCategory = 'all';
+    /** @type {string | null} */
+    let triageFocusId = null;
     /** @type {string | null} */
     let activeTag = null;
     let searchQuery = '';
@@ -109,10 +119,16 @@ if (isTauri) {
       };
     }
 
+    function fileAddedMs(file) {
+      const importedAt = Number(getMeta(file?.id).importedAt);
+      if (importedAt > 0) return importedAt;
+      return file?.createdMs || 0;
+    }
+
     function compareFiles(a, b) {
       switch (sortMode) {
         case 'created-asc':
-          return (a.createdMs - b.createdMs) || a.name.localeCompare(b.name);
+          return (fileAddedMs(a) - fileAddedMs(b)) || a.name.localeCompare(b.name);
         case 'name-asc':
           return a.name.localeCompare(b.name);
         case 'name-desc':
@@ -123,7 +139,7 @@ if (isTauri) {
           return (a.size - b.size) || a.name.localeCompare(b.name);
         case 'created-desc':
         default:
-          return (b.createdMs - a.createdMs) || a.name.localeCompare(b.name);
+          return (fileAddedMs(b) - fileAddedMs(a)) || a.name.localeCompare(b.name);
       }
     }
 
@@ -133,7 +149,7 @@ if (isTauri) {
 
     function folderSortKey(group) {
       if (sortMode.startsWith('created')) {
-        const times = group.files.map((f) => f.createdMs || 0);
+        const times = group.files.map((f) => fileAddedMs(f));
         return sortMode === 'created-asc' ? Math.min(...times) : Math.max(...times);
       }
       if (sortMode.startsWith('size')) {
@@ -160,27 +176,156 @@ if (isTauri) {
         : -diff || a.label.localeCompare(b.label);
     }
 
-    function setSortMode(mode) {
-      if (!SORT_OPTIONS[mode]) return;
-      sortMode = mode;
-      localStorage.setItem(SORT_KEY, mode);
+    function levelEntryName(entry) {
+      return entry.kind === 'folder' ? entry.group.label : entry.file.name;
+    }
+
+    function levelEntrySortValue(entry) {
+      if (entry.kind === 'folder') return folderSortKey(entry.group);
+      if (sortMode.startsWith('size')) return entry.file.size || 0;
+      return fileAddedMs(entry.file);
+    }
+
+    function compareLevelEntries(a, b) {
+      const nameA = levelEntryName(a);
+      const nameB = levelEntryName(b);
+      switch (sortMode) {
+        case 'name-asc':
+          return nameA.localeCompare(nameB);
+        case 'name-desc':
+          return nameB.localeCompare(nameA);
+        case 'created-asc':
+        case 'size-asc':
+          return (levelEntrySortValue(a) - levelEntrySortValue(b)) || nameA.localeCompare(nameB);
+        default:
+          return (levelEntrySortValue(b) - levelEntrySortValue(a)) || nameA.localeCompare(nameB);
+      }
+    }
+
+    function orderLevelEntries(childFolders, directFiles) {
+      const entries = [
+        ...childFolders.map((group) => ({ kind: 'folder', group })),
+        ...directFiles.map((file) => ({ kind: 'file', file })),
+      ];
+      return foldersOnTop ? entries : entries.sort(compareLevelEntries);
+    }
+
+    function readSortPrefsMap() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(SORT_PREFS_KEY) || '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function getSortViewKey() {
+      return `${viewMode}\0${activeCategory}\0${activeTag ?? ''}`;
+    }
+
+    function sortPrefForCurrentView() {
+      const value = sortPrefsMap[getSortViewKey()];
+      if (!value || typeof value !== 'object' || !SORT_OPTIONS[value.mode]) {
+        return { mode: DEFAULT_SORT_MODE, foldersOnTop: true };
+      }
+      return { mode: value.mode, foldersOnTop: value.foldersOnTop !== false };
+    }
+
+    function persistCurrentSortPrefs() {
+      sortPrefsMap[getSortViewKey()] = { mode: sortMode, foldersOnTop };
+      localStorage.setItem(SORT_PREFS_KEY, JSON.stringify(sortPrefsMap));
+    }
+
+    function syncSortControls() {
       const select = $('sortSelect');
-      if (select && select.value !== mode) select.value = mode;
+      if (select && select.value !== sortMode) select.value = sortMode;
+      const checkbox = $('foldersOnTop');
+      if (checkbox && checkbox.checked !== foldersOnTop) checkbox.checked = foldersOnTop;
+    }
+
+    function adoptSortPrefsForCurrentView() {
+      const pref = sortPrefForCurrentView();
+      sortMode = pref.mode;
+      foldersOnTop = pref.foldersOnTop;
+      syncSortControls();
+    }
+
+    function rebuildAfterSortChange() {
       invalidateDuplicateIndex();
       cardElements.clear();
       gridLayoutKey = '';
       renderGrid();
     }
 
+    function setSortMode(mode) {
+      if (!SORT_OPTIONS[mode] || sortMode === mode) return;
+      sortMode = mode;
+      persistCurrentSortPrefs();
+      syncSortControls();
+      rebuildAfterSortChange();
+    }
+
+    function setFoldersOnTop(enabled) {
+      const next = !!enabled;
+      if (foldersOnTop === next) return;
+      foldersOnTop = next;
+      persistCurrentSortPrefs();
+      syncSortControls();
+      rebuildAfterSortChange();
+    }
+
+    function updateViewToggle() {
+      const gridBtn = $('viewGridBtn');
+      const listBtn = $('viewListBtn');
+      if (!gridBtn || !listBtn) return;
+      const isList = viewMode === 'list';
+      gridBtn.classList.toggle('active', !isList);
+      listBtn.classList.toggle('active', isList);
+      gridBtn.setAttribute('aria-pressed', String(!isList));
+      listBtn.setAttribute('aria-pressed', String(isList));
+    }
+
+    function setViewMode(mode) {
+      if (mode !== 'grid' && mode !== 'list') return;
+      if (viewMode === mode) return;
+      viewMode = mode;
+      localStorage.setItem(VIEW_KEY, mode);
+      adoptSortPrefsForCurrentView();
+      updateViewToggle();
+      cardElements.clear();
+      gridLayoutKey = '';
+      renderGrid();
+    }
+
+    function applyGridViewClasses({ grouped = false, duplicates = false } = {}) {
+      const isList = viewMode === 'list';
+      grid.classList.toggle('list-view', isList);
+      grid.classList.toggle('folder-cards-grid', !isList && grouped);
+      grid.classList.toggle('model-cards-grid', !isList && !grouped);
+      grid.classList.toggle('duplicates-grid', duplicates);
+    }
+
+    function folderPreviewCount(groupFiles) {
+      if (viewMode === 'list') return Math.min(groupFiles.length, LIST_FOLDER_PREVIEW_MAX);
+      if (groupFiles.length > FOLDER_PREVIEW_MAX) return FOLDER_PREVIEW_MAX - 1;
+      return Math.min(groupFiles.length, FOLDER_PREVIEW_MAX);
+    }
+
     function getLayoutKey() {
-      return `${activeCategory}\0${activeTag ?? ''}\0${activePathPrefix ?? '∅'}\0${sortMode}`;
+      return `${activeCategory}\0${activeTag ?? ''}\0${activePathPrefix ?? '∅'}\0${sortMode}\0${foldersOnTop ? '1' : '0'}\0${viewMode}`;
     }
 
     let db = null;
     let modalScene = null;
     let modalRenderer = null;
+    let modalCamera = null;
     let modalControls = null;
+    let modalControlsChange = null;
     let modalAnimId = null;
+    let modalMesh = null;
+    let modalGrid = null;
+    let modalLights = null;
+    let themeSwapFrame = 0;
     let thumbPool = null;
     /** @type {Set<string>} */
     const selectedIds = new Set();
@@ -194,12 +339,12 @@ if (isTauri) {
     /** @type {typeof DEFAULT_SIDEBAR_LAYOUT} */
     let sidebarLayout = structuredClone(DEFAULT_SIDEBAR_LAYOUT);
     let sidebarCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
-    let sortMode = (() => {
-      const saved = localStorage.getItem(SORT_KEY);
-      return saved && SORT_OPTIONS[saved] ? saved : 'created-desc';
-    })();
+    let sortPrefsMap = readSortPrefsMap();
+    let viewMode = localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid';
+    let { mode: sortMode, foldersOnTop } = sortPrefForCurrentView();
     let nextPrintSlicer = normalizeNextPrintSlicer(localStorage.getItem(NEXT_PRINT_SLICER_KEY));
     let importToastTimer = null;
+    let actionToastTimer = null;
 
     function normalizeNextPrintSlicer(value) {
       return NEXT_PRINT_SLICERS.includes(value) ? value : 'bambu';
@@ -490,9 +635,28 @@ if (isTauri) {
       return '';
     }
 
-    function setFolderDisplay(label, title = label) {
-      folderPath.textContent = label;
-      folderPath.title = title;
+    function setFolderDisplay() {
+      updateLibraryControls();
+    }
+
+    function updateLibraryControls({ scanning = false } = {}) {
+      const hasFolder = !!(rootPath || rootHandle);
+      const pathEl = $('libraryFolderPath');
+      const changeBtn = $('changeLibraryBtn');
+      const rescan = $('rescanLibraryBtn');
+      if (pathEl) {
+        const full = rootPath || folderLabel() || '';
+        pathEl.textContent = hasFolder ? (full || 'Library folder') : 'No library folder selected';
+        pathEl.title = full;
+      }
+      if (changeBtn) {
+        changeBtn.disabled = scanning;
+        changeBtn.textContent = hasFolder ? 'Change folder' : 'Choose folder';
+      }
+      if (rescan) {
+        rescan.disabled = scanning || !hasFolder;
+        rescan.textContent = scanning ? 'Scanning…' : 'Rescan';
+      }
     }
 
     async function ensureReadPermission(handle) {
@@ -512,10 +676,7 @@ if (isTauri) {
 
     // ── DOM refs ──────────────────────────────────────────────────────────
     const $ = (id) => document.getElementById(id);
-    const pickFolderBtn = $('pickFolderBtn');
     const pickFolderBtn2 = $('pickFolderBtn2');
-    const rescanBtn = $('rescanBtn');
-    const folderPath = $('folderPath');
     const grid = $('grid');
     const emptyState = $('emptyState');
     const INITIAL_EMPTY_HTML = emptyState.innerHTML;
@@ -535,6 +696,7 @@ if (isTauri) {
     const contextMenu = $('contextMenu');
     const contextMenuList = $('contextMenuList');
     const settingsModal = $('settingsModal');
+    const shortcutsModal = $('shortcutsModal');
     const watchFolderPath = $('watchFolderPath');
     const watchStatus = $('watchStatus');
     const importToast = $('importToast');
@@ -559,39 +721,169 @@ if (isTauri) {
       appReady = true;
     }
 
-    function getPreviewBackground() {
-      return document.documentElement.dataset.theme === 'light' ? 0xe4e8f0 : 0x141824;
+    const PREVIEW_STYLE = {
+      light: {
+        background: 0xe4e8f0,
+        mesh: 0x6c9eff,
+        gridCenter: 0xb4bcc8,
+        grid: 0xc5cad4,
+        ambient: 0.55,
+        key: 0.85,
+        fill: 0.35,
+        fillColor: 0x88aaff,
+        rim: 0,
+        hemi: 0.2,
+        metalness: 0.15,
+        roughness: 0.55,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+      },
+      dark: {
+        background: 0x161618,
+        mesh: 0xe5e5ea,
+        gridCenter: 0x636366,
+        grid: 0x3a3a3c,
+        ambient: 0.38,
+        key: 1.05,
+        fill: 0.42,
+        fillColor: 0xd1d1d6,
+        rim: 0.35,
+        hemi: 0.28,
+        metalness: 0.08,
+        roughness: 0.46,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+      },
+    };
+
+    function currentTheme() {
+      return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    }
+
+    function getPreviewStyle() {
+      return PREVIEW_STYLE[currentTheme()];
+    }
+
+    function createPreviewLights(scene) {
+      const ambient = new THREE.AmbientLight(0xffffff);
+      const key = new THREE.DirectionalLight(0xffffff);
+      key.position.set(6, 10, 8);
+      const fill = new THREE.DirectionalLight(0xffffff);
+      fill.position.set(-5, 3, -4);
+      const rim = new THREE.DirectionalLight(0xf2f6ff);
+      rim.position.set(-3, 5, -9);
+      const hemi = new THREE.HemisphereLight(0xe8f0ff, 0x161c28);
+      scene.add(ambient, key, fill, rim, hemi);
+      return { ambient, key, fill, rim, hemi };
+    }
+
+    function applyPreviewLights(scene, style, existing) {
+      const lights = existing || createPreviewLights(scene);
+      lights.ambient.intensity = style.ambient;
+      lights.key.intensity = style.key;
+      lights.fill.intensity = style.fill;
+      lights.fill.color.setHex(style.fillColor);
+      lights.rim.intensity = style.rim;
+      lights.rim.visible = style.rim > 0;
+      lights.hemi.intensity = style.hemi;
+      return lights;
+    }
+
+    function applyMeshStyle(material, style) {
+      material.color.setHex(style.mesh);
+      material.metalness = style.metalness;
+      material.roughness = style.roughness;
+      material.emissive.setHex(style.emissive);
+      material.emissiveIntensity = style.emissiveIntensity;
+    }
+
+    function previewMaterial(style) {
+      const material = new THREE.MeshStandardMaterial({ vertexColors: false });
+      applyMeshStyle(material, style);
+      return material;
+    }
+
+    function replacePreviewGrid(scene, style, prev) {
+      if (prev) {
+        scene.remove(prev);
+        prev.geometry?.dispose();
+        prev.material?.dispose();
+      }
+      const grid = new THREE.GridHelper(200, 20, style.gridCenter, style.grid);
+      scene.add(grid);
+      return grid;
+    }
+
+    function applyPreviewTheme() {
+      if (!modalScene) return;
+      const style = getPreviewStyle();
+      modalScene.background = new THREE.Color(style.background);
+      if (modalMesh?.material) applyMeshStyle(modalMesh.material, style);
+      modalLights = applyPreviewLights(modalScene, style, modalLights);
+      modalGrid = replacePreviewGrid(modalScene, style, modalGrid);
+      if (modalRenderer && modalCamera) {
+        modalRenderer.render(modalScene, modalCamera);
+      }
+    }
+
+    async function refreshOpenFolderThumbs() {
+      if (!modal?.classList.contains('open') || !openFolderKey) return;
+      const tiles = [...modalViewport.querySelectorAll('.modal-folder-tile')];
+      const token = modalLoadToken;
+      for (const tile of tiles) {
+        if (token !== modalLoadToken) return;
+        const id = tile.getAttribute('data-file-id');
+        const img = tile.querySelector('img');
+        if (!id || !img) continue;
+        try {
+          const cached = await dbGet('thumbnails', thumbCacheKey(id));
+          if (token !== modalLoadToken) return;
+          if (cached) img.src = cached;
+        } catch {
+          /* keep the previous frame */
+        }
+      }
     }
 
     function thumbCacheKey(id) {
-      const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-      return `${theme}:${id}`;
+      return `${currentTheme()}:3:${id}`;
     }
+
+    // SF Symbols sun.max / moon, drawn to match macOS toolbar weight.
+    // The SF Symbols font cannot be embedded in the webview (Apple license + no web API).
+    const THEME_ICON_SUN = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4"/>
+        <path d="M12 2.8v2.2M12 19v2.2M2.8 12h2.2M19 12h2.2M5.4 5.4l1.55 1.55M17.05 17.05l1.55 1.55M18.6 5.4l-1.55 1.55M6.95 17.05L5.4 18.6"/>
+      </svg>`;
+    const THEME_ICON_MOON = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M16.6 13.8A6.4 6.4 0 0 1 10.3 5.7 7 7 0 1 0 18.4 15.6a6.2 6.2 0 0 1-1.8-1.8z"/>
+      </svg>`;
 
     function applyTheme(theme) {
       document.documentElement.dataset.theme = theme;
       localStorage.setItem(THEME_KEY, theme);
+      if (isTauri) {
+        import('@tauri-apps/api/window')
+          .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme))
+          .catch(() => {});
+      }
       if (themeToggle) {
-        themeToggle.textContent = theme === 'dark' ? '☀' : '🌙';
-        const label = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+        const dark = theme === 'dark';
+        themeToggle.innerHTML = dark ? THEME_ICON_SUN : THEME_ICON_MOON;
+        const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
         themeToggle.title = label;
         themeToggle.setAttribute('aria-label', label);
       }
-      if (thumbPool) {
-        thumbPool.invalidateForTheme();
-        generateThumbnailsBatch(true);
-      }
-      if (modal?.classList.contains('open')) {
-        if (openFileId) openModal(openFileId);
-        else if (openFolderKey) {
-          const group = {
-            key: openFolderKey,
-            label: openFolderKey.split('/').pop() || openFolderKey,
-            files: getOpenFolderFiles(),
-          };
-          openFolderModal(group);
-        }
-      }
+      applyPreviewTheme();
+      if (!thumbPool) return;
+      // Let the CSS theme paint before touching IndexedDB / workers.
+      cancelAnimationFrame(themeSwapFrame);
+      themeSwapFrame = requestAnimationFrame(() => {
+        thumbPool.refreshForTheme(grid, getThumbnailTargets());
+        refreshOpenFolderThumbs();
+      });
     }
 
     function initTheme() {
@@ -615,7 +907,7 @@ if (isTauri) {
         const path = prefix ? `${prefix}/${name}` : name;
         if (handle.kind === 'directory') {
           results.push(...await scanDirectory(handle, path));
-        } else if (name.toLowerCase().endsWith('.stl')) {
+        } else if (isModelFileName(name)) {
           const file = await handle.getFile();
           results.push({
             id: path,
@@ -653,7 +945,7 @@ if (isTauri) {
         }
         emptyState.innerHTML = INITIAL_EMPTY_HTML;
         $('pickFolderBtn2').onclick = pickFolder;
-        rescanBtn.disabled = false;
+        closeSettings();
         await scanAndRender();
         await restartWatchIfEnabled();
       } catch (e) {
@@ -695,7 +987,6 @@ if (isTauri) {
         const path = await dbGet('meta', 'rootPath');
         if (!path) return;
         rootPath = path;
-        rescanBtn.disabled = false;
         setFolderDisplay(folderLabel(), rootPath);
         setAppLoading('Opening library…');
         if (await invoke('folder_exists', { path })) {
@@ -720,7 +1011,6 @@ if (isTauri) {
 
       rootHandle = handle;
       setFolderDisplay(handle.name);
-      rescanBtn.disabled = false;
 
       if ((await handle.queryPermission({ mode: 'read' })) === 'granted') {
         setAppLoading('Opening library…');
@@ -742,8 +1032,7 @@ if (isTauri) {
 
     async function scanAndRender() {
       if (!rootHandle && !rootPath) return;
-      rescanBtn.disabled = true;
-      pickFolderBtn.textContent = 'Scanning…';
+      updateLibraryControls({ scanning: true });
       if (!appReady) setAppLoading('Scanning models…');
       else {
         emptyState.hidden = false;
@@ -751,7 +1040,7 @@ if (isTauri) {
         emptyState.innerHTML = `
           <div class="app-loading-spinner" style="margin:0 auto 1rem" aria-hidden="true"></div>
           <h2>Scanning library…</h2>
-          <p>Reading STL files from your folder.</p>`;
+          <p>Reading model files from your folder.</p>`;
       }
       try {
         if (isTauri && rootPath) {
@@ -761,8 +1050,6 @@ if (isTauri) {
         }
         cardElements.clear();
         gridLayoutKey = '';
-        pickFolderBtn.textContent = 'Change folder';
-        rescanBtn.disabled = false;
         searchInput.disabled = false;
         await new Promise((r) => requestAnimationFrame(r));
         emptyState.hidden = files.length > 0;
@@ -776,8 +1063,7 @@ if (isTauri) {
         thumbPool?.reset();
         setViewFilter(inboxCount > 0 ? 'inbox' : 'all');
       } finally {
-        pickFolderBtn.textContent = rootPath || rootHandle ? 'Change folder' : 'Choose folder';
-        rescanBtn.disabled = !(rootPath || rootHandle);
+        updateLibraryControls();
       }
     }
 
@@ -798,9 +1084,25 @@ if (isTauri) {
       return center;
     }
 
-    async function loadSTLArrayBuffer(file) {
+    function isModelFileName(name) {
+      const lower = String(name || '').toLowerCase();
+      return lower.endsWith('.stl') || lower.endsWith('.3mf');
+    }
+
+    function is3mfFileName(name) {
+      return String(name || '').toLowerCase().endsWith('.3mf');
+    }
+
+    const PREVIEW_TRIANGLES_MODAL = 350_000;
+    const PREVIEW_TRIANGLES_THUMB = 80_000;
+
+    async function loadSTLArrayBuffer(file, maxTriangles) {
       if (isTauri && rootPath) {
-        const bytes = await invoke('read_stl_file', { root: rootPath, relativePath: file.path });
+        const bytes = await invoke('read_preview_mesh', {
+          root: rootPath,
+          relativePath: file.path,
+          maxTriangles: maxTriangles ?? null,
+        });
         const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         return arr.buffer.slice(arr.byteOffset, arr.byteOffset + arr.byteLength);
       }
@@ -885,11 +1187,14 @@ if (isTauri) {
 
     function getThumbnailTargets() {
       const filtered = getFilteredFiles();
+      if (activeCategory === 'duplicates') return filtered;
       const { directFiles, childFolders } = getLevelContents(filtered, activePathPrefix);
-      const targets = [...directFiles];
-      for (const group of childFolders) {
-        for (const f of group.files.slice(0, FOLDER_PREVIEW_MAX)) {
-          targets.push(f);
+      const targets = [];
+      for (const entry of orderLevelEntries(childFolders, directFiles)) {
+        if (entry.kind === 'file') {
+          targets.push(entry.file);
+        } else {
+          targets.push(...entry.group.files.slice(0, folderPreviewCount(entry.group.files)));
         }
       }
       return targets;
@@ -902,10 +1207,15 @@ if (isTauri) {
       renderGrid();
     }
 
-    function closeFolderView() {
+    function resetFolderFilter() {
+      if (activePathPrefix === null) return;
       activePathPrefix = null;
       renderPathFilters();
       updateFolderNav();
+    }
+
+    function closeFolderView() {
+      resetFolderFilter();
       renderGrid();
     }
 
@@ -935,8 +1245,24 @@ if (isTauri) {
     }
 
     // ── Metadata ──────────────────────────────────────────────────────────
+    function defaultMeta() {
+      return {
+        category: '',
+        tags: [],
+        notes: '',
+        filament: '',
+        layerHeight: '',
+        sourceUrl: '',
+        printLog: [],
+      };
+    }
+
     function getMeta(fileId) {
-      return metadata[fileId] || { category: '', tags: [] };
+      const stored = metadata[fileId];
+      const merged = { ...defaultMeta(), ...(stored || {}) };
+      merged.tags = Array.isArray(merged.tags) ? merged.tags : [];
+      merged.printLog = Array.isArray(merged.printLog) ? merged.printLog : [];
+      return merged;
     }
 
     const PRINT_TAGS = { todo: 'todo', spare: 'spare' };
@@ -953,15 +1279,233 @@ if (isTauri) {
       return !has;
     }
 
-    function markPrinted(fileId) {
+    function printCount(meta) {
+      return Array.isArray(meta?.printLog) ? meta.printLog.length : 0;
+    }
+
+    function lastPrintedAt(meta) {
+      const log = Array.isArray(meta?.printLog) ? meta.printLog : [];
+      return log.length ? log[log.length - 1] : null;
+    }
+
+    function previousCalendarMonthBounds(now = new Date()) {
+      const end = new Date(now.getFullYear(), now.getMonth(), 1);
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      return { start, end };
+    }
+
+    function printedInPreviousCalendarMonth(meta) {
+      const log = Array.isArray(meta?.printLog) ? meta.printLog : [];
+      const { start, end } = previousCalendarMonthBounds();
+      const startMs = start.getTime();
+      const endMs = end.getTime();
+      return log.some((iso) => {
+        const ms = Date.parse(iso);
+        return !Number.isNaN(ms) && ms >= startMs && ms < endMs;
+      });
+    }
+
+    function formatPrintDate(iso) {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+
+    function formatPrintHistory(meta) {
+      const n = printCount(meta);
+      if (!n) return '';
+      const date = formatPrintDate(lastPrintedAt(meta));
+      return date ? `Printed ${n}× · ${date}` : `Printed ${n}×`;
+    }
+
+    function recordPrint(fileId) {
       const meta = getMeta(fileId);
-      const tags = meta.tags.filter((t) => t !== PRINT_TAGS.todo);
-      setMeta(fileId, { category: 'printed', tags });
+      setMeta(fileId, {
+        category: 'printed',
+        tags: meta.tags.filter((t) => t !== PRINT_TAGS.todo),
+        printLog: [...meta.printLog, new Date().toISOString()],
+      });
+    }
+
+    function markPrinted(fileId) {
+      recordPrint(fileId);
     }
 
     function isInboxItem(fileId) {
       const meta = getMeta(fileId);
       return !meta.category && meta.tags.length === 0;
+    }
+
+    // The triage ring marks the model that `j`/`k` and the triage keys act on.
+    // It is established on demand (first keyboard use) rather than on render,
+    // so a freshly opened Inbox does not look like it has an item selected.
+    function ensureTriageFocus() {
+      if (activeCategory !== 'inbox') return;
+      const list = getFilteredFiles();
+      if (list.length === 0) {
+        triageFocusId = null;
+        return;
+      }
+      if (!triageFocusId || !list.some((f) => f.id === triageFocusId)) {
+        triageFocusId = list[0].id;
+      }
+    }
+
+    /** Drops the keyboard ring when the user switches to the mouse. */
+    function clearTriageFocus() {
+      if (!triageFocusId) return;
+      triageFocusId = null;
+      applyTriageFocusClass();
+    }
+
+    function applyTriageFocusClass({ scroll = false } = {}) {
+      if (!grid) return;
+      grid.querySelectorAll('.card.triage-focus').forEach((el) => {
+        el.classList.remove('triage-focus');
+      });
+      if (activeCategory !== 'inbox' || !triageFocusId) return;
+      const card = cardElements.get(triageFocusId);
+      if (!card) return;
+      card.classList.add('triage-focus');
+      if (scroll) card.scrollIntoView({ block: 'nearest' });
+    }
+
+    function moveTriageFocus(delta) {
+      const list = getFilteredFiles();
+      if (list.length === 0) {
+        triageFocusId = null;
+        applyTriageFocusClass();
+        return;
+      }
+      let idx = list.findIndex((f) => f.id === triageFocusId);
+      if (idx < 0) idx = 0;
+      else idx = (idx + delta + list.length) % list.length;
+      triageFocusId = list[idx].id;
+      applyTriageFocusClass({ scroll: true });
+    }
+
+    function retainTriageFocusAfterLeave(leavingId) {
+      const list = getFilteredFiles();
+      const idx = list.findIndex((f) => f.id === leavingId);
+      const remaining = list.filter((f) => f.id !== leavingId);
+      if (remaining.length === 0) {
+        triageFocusId = null;
+        return;
+      }
+      const nextIdx = idx < 0 ? 0 : Math.min(idx, remaining.length - 1);
+      triageFocusId = remaining[nextIdx].id;
+    }
+
+    function triageApplyCategory(category) {
+      ensureTriageFocus();
+      const id = triageFocusId;
+      if (!id) return;
+      if (category) retainTriageFocusAfterLeave(id);
+      applyCategoryToFiles([id], category);
+      const labels = {
+        printed: 'Marked as Printed',
+        wip: 'Marked as Work in progress',
+        archive: 'Marked as Archive',
+        favorite: 'Marked as Favorite',
+        '': 'Marked as Uncategorized',
+      };
+      showActionToast(labels[category] ?? 'Category updated');
+    }
+
+    async function triageApplyTag() {
+      ensureTriageFocus();
+      const id = triageFocusId;
+      if (!id) return;
+      const tag = await promptTagName();
+      if (!tag) return;
+      retainTriageFocusAfterLeave(id);
+      applyTagToFiles([id], tag);
+      if (tag === PRINT_TAGS.todo) showActionToast('Marked as To print');
+      else if (tag === PRINT_TAGS.spare) showActionToast('Marked as Spare time');
+      else showActionToast(`Tagged “${tag}”`);
+    }
+
+    function triageAddPrintTag(tag, message) {
+      ensureTriageFocus();
+      const id = triageFocusId;
+      if (!id) return;
+      retainTriageFocusAfterLeave(id);
+      applyTagToFiles([id], tag);
+      showActionToast(message);
+    }
+
+    function handleInboxTriageKey(e) {
+      if (activeCategory !== 'inbox') return false;
+      if (activeDialogResolve) return false;
+      if (modal.classList.contains('open')) return false;
+      if (settingsModal.classList.contains('open')) return false;
+      if (shortcutsModal?.classList.contains('open')) return false;
+      if (!contextMenu.hidden) return false;
+      if (e.metaKey || e.ctrlKey || e.altKey) return false;
+
+      const key = e.key;
+      if (key === 'j' || key === 'ArrowDown') {
+        e.preventDefault();
+        moveTriageFocus(1);
+        return true;
+      }
+      if (key === 'k' || key === 'ArrowUp') {
+        e.preventDefault();
+        moveTriageFocus(-1);
+        return true;
+      }
+      if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+        e.preventDefault();
+        ensureTriageFocus();
+        if (triageFocusId) openModal(triageFocusId);
+        return true;
+      }
+      if (key === 'p') {
+        e.preventDefault();
+        triageApplyCategory('printed');
+        return true;
+      }
+      if (key === 'w') {
+        e.preventDefault();
+        triageApplyCategory('wip');
+        return true;
+      }
+      if (key === 'a') {
+        e.preventDefault();
+        triageApplyCategory('archive');
+        return true;
+      }
+      if (key === 'f') {
+        e.preventDefault();
+        triageApplyCategory('favorite');
+        return true;
+      }
+      if (key === 'u') {
+        e.preventDefault();
+        triageApplyCategory('');
+        return true;
+      }
+      if (key === 'q') {
+        e.preventDefault();
+        triageAddPrintTag(PRINT_TAGS.todo, 'Marked as To print');
+        return true;
+      }
+      if (key === 'e') {
+        e.preventDefault();
+        triageAddPrintTag(PRINT_TAGS.spare, 'Marked as Spare time');
+        return true;
+      }
+      if (key === 't') {
+        e.preventDefault();
+        triageApplyTag();
+        return true;
+      }
+      if (key === 's') {
+        e.preventDefault();
+        moveTriageFocus(1);
+        return true;
+      }
+      return false;
     }
 
     function isTodoItem(fileId) {
@@ -985,11 +1529,8 @@ if (isTauri) {
       document.querySelectorAll('.view-filter').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.category === category);
       });
-      if (category === 'duplicates') {
-        activePathPrefix = null;
-        renderPathFilters();
-        updateFolderNav();
-      }
+      resetFolderFilter();
+      adoptSortPrefsForCurrentView();
       // Defer heavy grid rebuild so the sidebar highlight paints first.
       showViewLoading();
       requestAnimationFrame(() => {
@@ -1037,10 +1578,54 @@ if (isTauri) {
       }
     }
 
+    function setMetaQuiet(fileId, patch) {
+      metadata[fileId] = { ...getMeta(fileId), ...patch };
+      saveMeta();
+    }
+
     function formatBytes(n) {
       if (n < 1024) return `${n} B`;
       if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
       return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function fileTypeLabel(file) {
+      return is3mfFileName(file?.name || file?.path) ? '3MF' : '';
+    }
+
+    function formatAddedDate(ms) {
+      if (!ms) return '';
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return '';
+      return date.toLocaleDateString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+    }
+
+    function formatAddedTitle(ms) {
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return '';
+      return `Added ${date.toLocaleString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })}`;
+    }
+
+    function cardDateHtml(file) {
+      const ms = fileAddedMs(file);
+      const label = formatAddedDate(ms);
+      if (!label) return '';
+      return `<time class="card-date" datetime="${new Date(ms).toISOString()}" title="${formatAddedTitle(ms)}">${label}</time>`;
+    }
+
+    function cardMetaLine(file, { grouped = false } = {}) {
+      const dir = grouped ? '' : getDirname(file.path);
+      return [dir, fileTypeLabel(file), formatBytes(file.size)].filter(Boolean).join(' · ');
     }
 
     // ── Filtering & rendering ─────────────────────────────────────────────
@@ -1133,15 +1718,27 @@ if (isTauri) {
       return 'layout-6';
     }
 
-    function buildFolderCard(group) {
-      const { key, label, pathTitle, files: groupFiles } = group;
-      const fm = getFolderMeta(key);
-      const showMore = groupFiles.length > FOLDER_PREVIEW_MAX;
-      const previewCount = showMore
-        ? FOLDER_PREVIEW_MAX - 1
-        : Math.min(groupFiles.length, FOLDER_PREVIEW_MAX);
-      const previews = groupFiles.slice(0, previewCount);
+    function folderPreviewSlotHtml(f) {
+      return `
+        <div class="folder-mini-preview">
+          <canvas data-thumb-id="${f.id}" width="${FOLDER_MINI_THUMB}" height="${FOLDER_MINI_THUMB}"></canvas>
+          <div class="loading" hidden>…</div>
+        </div>`;
+    }
+
+    function buildFolderPreviewHtml(groupFiles) {
+      const previewCount = folderPreviewCount(groupFiles);
       const extra = groupFiles.length - previewCount;
+      const moreCell = extra > 0
+        ? `<div class="folder-preview-more">+${extra}</div>`
+        : '';
+      const slots = groupFiles.slice(0, previewCount).map(folderPreviewSlotHtml).join('');
+
+      if (viewMode === 'list') {
+        return `<div class="folder-preview-grid">${slots}${moreCell}</div>`;
+      }
+
+      const showMore = extra > 0;
       const layoutClass = folderPreviewLayoutClass(previewCount, showMore);
       const cellCount = previewCount + (showMore ? 1 : 0);
       const fillTo = layoutClass === 'layout-4' ? 4
@@ -1149,31 +1746,24 @@ if (isTauri) {
         : layoutClass === 'layout-5' ? 5
         : cellCount;
       const emptyCount = Math.max(0, fillTo - cellCount);
+      const emptyCells = emptyCount > 0
+        ? '<div class="folder-mini-preview folder-mini-empty"></div>'.repeat(emptyCount)
+        : '';
+      return `<div class="folder-preview-grid ${layoutClass}">${slots}${moreCell}${emptyCells}</div>`;
+    }
+
+    function buildFolderCard(group) {
+      const { key, label, pathTitle, files: groupFiles } = group;
+      const fm = getFolderMeta(key);
 
       const card = document.createElement('article');
       card.className = 'card folder-card';
       card.dataset.folder = key;
 
-      const slots = previews.map((f) => `
-        <div class="folder-mini-preview">
-          <canvas data-thumb-id="${f.id}" width="${FOLDER_MINI_THUMB}" height="${FOLDER_MINI_THUMB}"></canvas>
-          <div class="loading" hidden>…</div>
-        </div>`).join('');
-
-      const moreCell = showMore
-        ? `<div class="folder-preview-more">+${extra}</div>`
-        : '';
-
-      const emptyCells = emptyCount > 0
-        ? '<div class="folder-mini-preview folder-mini-empty"></div>'.repeat(emptyCount)
-        : '';
-
       const tagsHtml = fm.tags.map((t) => `<span class="tag-chip folder-tag" data-tag="${t}">${t} ×</span>`).join('');
 
       card.innerHTML = `
-        <div class="folder-preview-grid ${layoutClass}">
-          ${slots}${moreCell}${emptyCells}
-        </div>
+        ${buildFolderPreviewHtml(groupFiles)}
         <div class="card-body">
           <div class="card-name" title="${pathTitle}">${label}</div>
           <div class="card-meta">${groupFiles.length} model${groupFiles.length !== 1 ? 's' : ''}</div>
@@ -1219,9 +1809,7 @@ if (isTauri) {
     function renderDuplicatesGrid(filtered, { resetThumbs = false } = {}) {
       grid.innerHTML = '';
       cardElements.clear();
-      grid.classList.toggle('folder-cards-grid', false);
-      grid.classList.toggle('model-cards-grid', true);
-      grid.classList.toggle('duplicates-grid', true);
+      applyGridViewClasses({ grouped: false, duplicates: true });
 
       const allowed = new Set(filtered.map((f) => f.id));
       const idx = buildDuplicateIndex();
@@ -1253,23 +1841,23 @@ if (isTauri) {
     }
 
     function renderGroupedGrid(filtered, { reuseCards = false, resetThumbs = false } = {}) {
-      grid.classList.toggle('duplicates-grid', false);
       if (!reuseCards) {
         grid.innerHTML = '';
       } else {
         grid.replaceChildren();
       }
 
-      grid.classList.toggle('folder-cards-grid', true);
-      grid.classList.toggle('model-cards-grid', false);
+      applyGridViewClasses({ grouped: true, duplicates: false });
 
       const fragment = document.createDocumentFragment();
       const { directFiles, childFolders } = getLevelContents(filtered, activePathPrefix);
 
-      for (const group of childFolders) {
-        fragment.appendChild(buildFolderCard(group));
-      }
-      for (const f of directFiles) {
+      for (const entry of orderLevelEntries(childFolders, directFiles)) {
+        if (entry.kind === 'folder') {
+          fragment.appendChild(buildFolderCard(entry.group));
+          continue;
+        }
+        const f = entry.file;
         let card = cardElements.get(f.id);
         if (!card) {
           card = buildCard(f, { grouped: activePathPrefix !== null });
@@ -1354,8 +1942,9 @@ if (isTauri) {
         if (activeCategory === 'inbox' && !isInboxItem(f.id)) return false;
         if (activeCategory === 'todo' && !isTodoItem(f.id)) return false;
         if (activeCategory === 'spare' && !isSpareItem(f.id)) return false;
+        if (activeCategory === 'printed-month' && !printedInPreviousCalendarMonth(meta)) return false;
         if (activeCategory === 'uncategorized' && meta.category) return false;
-        if (activeCategory !== 'all' && activeCategory !== 'uncategorized' && activeCategory !== 'inbox' && activeCategory !== 'todo' && activeCategory !== 'spare' && meta.category !== activeCategory) return false;
+        if (activeCategory !== 'all' && activeCategory !== 'uncategorized' && activeCategory !== 'inbox' && activeCategory !== 'todo' && activeCategory !== 'spare' && activeCategory !== 'printed-month' && meta.category !== activeCategory) return false;
         if (activeTag && !meta.tags.includes(activeTag)) return false;
         return true;
       }));
@@ -1372,7 +1961,13 @@ if (isTauri) {
       $('countAll').textContent = files.length;
       $('countUncat').textContent = files.filter((f) => !getMeta(f.id).category).length;
       $('countPrinted').textContent = files.filter((f) => getMeta(f.id).category === 'printed').length;
+      const countPrintedMonth = $('countPrintedMonth');
+      if (countPrintedMonth) {
+        countPrintedMonth.textContent = files.filter((f) => printedInPreviousCalendarMonth(getMeta(f.id))).length;
+      }
       $('countWip').textContent = files.filter((f) => getMeta(f.id).category === 'wip').length;
+      const countArchive = $('countArchive');
+      if (countArchive) countArchive.textContent = files.filter((f) => getMeta(f.id).category === 'archive').length;
       $('countFav').textContent = files.filter((f) => getMeta(f.id).category === 'favorite').length;
       const countDupes = $('countDupes');
       if (countDupes) countDupes.textContent = dupeCount;
@@ -1427,6 +2022,7 @@ if (isTauri) {
         btn.classList.toggle('active', btn.dataset.category === 'todo');
       });
       renderTagFilters();
+      adoptSortPrefsForCurrentView();
 
       const folder = getFileFolder(file);
       activePathPrefix = folder || null;
@@ -1450,12 +2046,18 @@ if (isTauri) {
 
     async function startNextPrint(slicer = getNextPrintSlicer()) {
       if (!isTauri || !rootPath) {
-        alert('Start next print is available in the desktop app with a library folder selected.');
+        await dialogAlert({
+          title: 'Start next print',
+          message: 'Start next print is available in the desktop app with a library folder selected.',
+        });
         return;
       }
       const next = getNextPrintFile();
       if (!next) {
-        alert('Nothing in To print. Add a model to the print queue first.');
+        await dialogAlert({
+          title: 'Start next print',
+          message: 'Nothing in To print. Add a model to the print queue first.',
+        });
         return;
       }
       const chosen = normalizeNextPrintSlicer(slicer);
@@ -1471,6 +2073,8 @@ if (isTauri) {
       chip.dataset.drop = `tag:${tag}`;
       chip.onclick = () => {
         activeTag = activeTag === tag ? null : tag;
+        resetFolderFilter();
+        adoptSortPrefsForCurrentView();
         renderTagFilters();
         renderGrid();
       };
@@ -1547,6 +2151,8 @@ if (isTauri) {
 
     function handleCardSelect(id, e) {
       if (marqueeActive) return;
+      // Mouse selection takes over from keyboard triage.
+      clearTriageFocus();
       if (e.shiftKey && selectionAnchor) {
         selectRange(selectionAnchor, id);
       } else if (e.metaKey || e.ctrlKey) {
@@ -1584,7 +2190,7 @@ if (isTauri) {
 
       const canStartMarquee = (target) => {
         if (!target) return false;
-        if (target.closest('.card, button, input, select, textarea, a, label, .selection-bar, .toolbar-filters, .toolbar-search, .sort-control, .modal-backdrop, .context-menu')) {
+        if (target.closest('.card, button, input, select, textarea, a, label, .selection-bar, .toolbar-filters, .toolbar-search, .sort-control, .view-toggle, .modal-backdrop, .context-menu')) {
           return false;
         }
         // Empty space in the grid or main padding — not the toolbar controls.
@@ -1691,6 +2297,7 @@ if (isTauri) {
           }
 
           marqueeActive = false;
+          if (hits.length) clearTriageFocus();
           applySelectionClasses();
         };
 
@@ -1724,6 +2331,10 @@ if (isTauri) {
         stats.textContent = spareCount === 0
           ? 'No spare prints saved'
           : `${filtered.length} spare print${filtered.length !== 1 ? 's' : ''}`;
+      } else if (activeCategory === 'printed-month') {
+        stats.textContent = filtered.length === 0
+          ? 'Nothing printed last month'
+          : `${filtered.length} printed last month`;
       } else if (activeCategory === 'duplicates') {
         const n = buildDuplicateIndex().memberIds.size;
         stats.textContent = n === 0
@@ -1749,7 +2360,8 @@ if (isTauri) {
         + (onTodo && activeCategory === 'todo' ? ' print-todo-item' : '')
         + (onSpare && activeCategory === 'spare' ? ' print-spare-item' : '')
         + (dupeKind === 'exact' ? ' dupe-exact' : '')
-        + (dupeKind === 'possible' ? ' dupe-possible' : '');
+        + (dupeKind === 'possible' ? ' dupe-possible' : '')
+        + (activeCategory === 'inbox' && f.id === triageFocusId ? ' triage-focus' : '');
       card.dataset.id = f.id;
 
       let cardActions = '';
@@ -1759,9 +2371,8 @@ if (isTauri) {
         cardActions = `<div class="card-actions"><button data-action="queue">Print again</button><button data-action="remove-spare">Remove</button></div>`;
       }
 
-      const metaLine = grouped
-        ? formatBytes(f.size)
-        : `${getDirname(f.path) ? getDirname(f.path) + ' · ' : ''}${formatBytes(f.size)}`;
+      const metaLine = cardMetaLine(f, { grouped });
+      const printLine = formatPrintHistory(meta);
 
       const dupeBadge = dupeKind === 'exact'
         ? '<span class="dupe-badge exact">Exact</span>'
@@ -1778,7 +2389,8 @@ if (isTauri) {
         </div>
         <div class="card-body">
           <div class="card-name" title="${f.path}">${f.name}</div>
-          <div class="card-meta">${metaLine}</div>
+          <div class="card-meta">${metaLine}${printLine ? `<div class="card-print-history${metaLine ? ' has-prefix' : ''}">${printLine}</div>` : ''}</div>
+          ${cardDateHtml(f)}
           <div class="card-tags">${meta.tags.map((t) => tagSpanHtml(t)).join('')}</div>
           ${cardActions}
         </div>`;
@@ -1850,6 +2462,7 @@ if (isTauri) {
       } else {
         renderGroupedGrid(filtered, { reuseCards: true });
       }
+      if (activeCategory === 'inbox') applyTriageFocusClass();
     }
 
     function scheduleTextFilter() {
@@ -1913,6 +2526,17 @@ if (isTauri) {
         return;
       }
 
+      if (activeCategory === 'printed-month' && filtered.length === 0 && files.length > 0) {
+        grid.hidden = true;
+        emptyState.hidden = false;
+        emptyState.innerHTML = `
+          <h2>Nothing printed last month</h2>
+          <p>No models have a print logged in the previous calendar month.</p>
+          <button class="primary view-filter" data-category="all">Browse all models</button>`;
+        emptyState.querySelector('button').onclick = () => setViewFilter('all');
+        return;
+      }
+
       if (activeCategory === 'duplicates' && filtered.length === 0 && files.length > 0) {
         grid.hidden = true;
         emptyState.hidden = false;
@@ -1934,6 +2558,7 @@ if (isTauri) {
         renderGroupedGrid(filtered, { resetThumbs: false });
       }
       updateFolderNav();
+      if (activeCategory === 'inbox') applyTriageFocusClass();
     }
 
     function canModifyFiles() {
@@ -1964,10 +2589,10 @@ if (isTauri) {
         await dbSet('thumbnails', thumbCacheKey(newId), thumb);
         // Keep legacy key migration path for both themes when possible
         for (const theme of ['dark', 'light']) {
-          const keyed = await dbGet('thumbnails', `${theme}:${oldId}`);
+          const keyed = await dbGet('thumbnails', `${theme}:3:${oldId}`);
           if (keyed) {
-            await dbSet('thumbnails', `${theme}:${newId}`, keyed);
-            await dbDelete('thumbnails', `${theme}:${oldId}`);
+            await dbSet('thumbnails', `${theme}:3:${newId}`, keyed);
+            await dbDelete('thumbnails', `${theme}:3:${oldId}`);
           }
         }
         await dbDelete('thumbnails', oldId);
@@ -2020,7 +2645,7 @@ if (isTauri) {
 
       if (dropAction === 'inbox') {
         for (const id of ids) {
-          metadata[id] = { category: '', tags: [] };
+          metadata[id] = { ...getMeta(id), category: '', tags: [] };
         }
       } else if (dropAction === 'todo') {
         for (const id of ids) {
@@ -2046,6 +2671,7 @@ if (isTauri) {
           for (const id of ids) {
             const meta = getMeta(id);
             metadata[id] = {
+              ...meta,
               category: 'printed',
               tags: meta.tags.filter((t) => t !== PRINT_TAGS.todo),
             };
@@ -2528,23 +3154,37 @@ if (isTauri) {
 
     async function deleteFiles(ids) {
       if (!canModifyFiles()) {
-        alert('Delete is available in the desktop app with a folder selected.');
+        await dialogAlert({
+          title: 'Delete unavailable',
+          message: 'Delete is available in the desktop app with a folder selected.',
+        });
         return;
       }
       const label = ids.length === 1
         ? files.find((f) => f.id === ids[0])?.name || 'this model'
         : `${ids.length} models`;
-      if (!confirm(`Delete ${label}? This removes the STL file(s) from disk.`)) return;
+      const confirmed = await dialogConfirm({
+        title: 'Delete model',
+        message: `Delete ${label}? It moves to the trash, so you can undo it right after.`,
+        confirmLabel: 'Delete',
+        danger: true,
+      });
+      if (!confirmed) return;
 
+      // One batch id groups this deletion so a single Undo restores all of it.
+      const batchId = String(Date.now());
+      const trashed = [];
       const errors = [];
       for (const id of ids) {
         try {
-          await invoke('delete_stl_file', { root: rootPath, relativePath: id });
-          delete metadata[id];
-          await dbDelete('thumbnails', id);
-          try { await dbDelete('thumbnails', `dark:${id}`); } catch { /* ignore */ }
-          try { await dbDelete('thumbnails', `light:${id}`); } catch { /* ignore */ }
-          try { await dbDelete('hashes', id); } catch { /* ignore */ }
+          const trashId = await invoke('trash_stl_file', {
+            root: rootPath,
+            relativePath: id,
+            batchId,
+          });
+          trashed.push({ id, trashId, name: id.split('/').pop() });
+          // Keep metadata, thumbnails, and hashes so Undo brings tags back.
+          // They are purged only when the trash is emptied.
           hashById.delete(id);
           files = files.filter((f) => f.id !== id);
           selectedIds.delete(id);
@@ -2559,12 +3199,167 @@ if (isTauri) {
       updateCounts();
       renderPathFilters();
       renderGrid();
-      if (errors.length) alert(`Some files could not be deleted:\n${errors.join('\n')}`);
+      await refreshTrashStatus();
+
+      if (trashed.length) {
+        rememberTrashBatch(trashed);
+        const message = trashed.length === 1
+          ? `“${trashed[0].name}” moved to trash`
+          : `${trashed.length} models moved to trash`;
+        showActionToast(message, {
+          actionLabel: 'Undo',
+          onAction: () => restoreTrashBatch(trashed),
+          duration: 10000,
+        });
+      }
+      if (errors.length) {
+        await dialogAlert({
+          title: 'Some files could not be deleted',
+          message: errors.join('\n'),
+        });
+      }
+    }
+
+    // Last deletion, for Cmd/Ctrl+Z.
+    let lastTrashBatch = null;
+
+    function rememberTrashBatch(entries) {
+      lastTrashBatch = entries;
+    }
+
+    async function restoreTrashBatch(entries) {
+      const restored = [];
+      const errors = [];
+      for (const entry of entries) {
+        try {
+          const relativePath = await invoke('restore_trashed_file', {
+            root: rootPath,
+            trashId: entry.trashId,
+          });
+          restored.push(relativePath);
+        } catch (err) {
+          errors.push(`${entry.name}: ${typeof err === 'string' ? err : err.message}`);
+        }
+      }
+
+      if (restored.length) {
+        lastTrashBatch = null;
+        await refreshFileListFromDisk();
+        setSelection(restored, { replace: true });
+        renderGrid();
+        showActionToast(
+          restored.length === 1 ? `Restored “${restored[0].split('/').pop()}”` : `Restored ${restored.length} models`,
+        );
+        await refreshTrashStatus();
+      }
+      if (errors.length) {
+        await dialogAlert({
+          title: 'Could not restore',
+          message: errors.join('\n'),
+        });
+      }
+    }
+
+    /**
+     * Re-reads the library from disk and repaints, without resetting the
+     * active view or sort. Used after restoring from the trash.
+     */
+    async function refreshFileListFromDisk() {
+      if (!isTauri || !rootPath) return;
+      files = (await invoke('scan_stl_folder', { root: rootPath })).map(normalizeFile);
+      cardElements.clear();
+      gridLayoutKey = '';
+      await loadHashCacheForFiles(files);
+      invalidateDuplicateIndex();
+      updateCounts();
+      renderPathFilters();
+      renderGrid();
+    }
+
+    async function purgeFileCache(id) {
+      delete metadata[id];
+      await dbDelete('thumbnails', thumbCacheKey(id));
+      await dbDelete('thumbnails', id);
+      try { await dbDelete('thumbnails', `dark:${id}`); } catch { /* ignore */ }
+      try { await dbDelete('thumbnails', `light:${id}`); } catch { /* ignore */ }
+      try { await dbDelete('hashes', id); } catch { /* ignore */ }
+      hashById.delete(id);
+    }
+
+    async function refreshTrashStatus() {
+      const statusEl = $('trashStatus');
+      const emptyBtn = $('emptyTrashBtn');
+      if (!statusEl || !emptyBtn) return;
+      if (!canModifyFiles()) {
+        statusEl.textContent = 'Trash is available in the desktop app with a folder selected';
+        emptyBtn.disabled = true;
+        return;
+      }
+      try {
+        const entries = await invoke('list_trashed_files', { root: rootPath });
+        if (!entries.length) {
+          statusEl.textContent = 'Trash is empty';
+          emptyBtn.disabled = true;
+          return;
+        }
+        const bytes = entries.reduce((sum, entry) => sum + (entry.size || 0), 0);
+        statusEl.textContent = `${entries.length} ${entries.length === 1 ? 'model' : 'models'} · ${formatBytes(bytes)}`;
+        emptyBtn.disabled = false;
+      } catch {
+        statusEl.textContent = 'Trash is empty';
+        emptyBtn.disabled = true;
+      }
+    }
+
+    async function emptyTrash() {
+      if (!canModifyFiles()) return;
+      let entries = [];
+      try {
+        entries = await invoke('list_trashed_files', { root: rootPath });
+      } catch (err) {
+        await dialogAlert({
+          title: 'Empty trash failed',
+          message: typeof err === 'string' ? err : err.message || String(err),
+        });
+        return;
+      }
+      if (!entries.length) {
+        await refreshTrashStatus();
+        return;
+      }
+      const confirmed = await dialogConfirm({
+        title: 'Empty trash',
+        message: `Permanently delete ${entries.length} ${entries.length === 1 ? 'model' : 'models'}? This cannot be undone.`,
+        confirmLabel: 'Delete permanently',
+        danger: true,
+      });
+      if (!confirmed) return;
+
+      // Drop the cached metadata that Thumbnails/hashes/tags lived in.
+      for (const entry of entries) {
+        await purgeFileCache(entry.original_path);
+      }
+      try {
+        await invoke('empty_trash', { root: rootPath });
+        await saveMeta();
+        invalidateDuplicateIndex();
+        showActionToast('Trash emptied');
+      } catch (err) {
+        await dialogAlert({
+          title: 'Empty trash failed',
+          message: typeof err === 'string' ? err : err.message || String(err),
+        });
+      }
+      lastTrashBatch = null;
+      await refreshTrashStatus();
     }
 
     async function moveFiles(ids, destFolder) {
       if (!canModifyFiles()) {
-        alert('Move is available in the desktop app with a folder selected.');
+        await dialogAlert({
+          title: 'Move unavailable',
+          message: 'Move is available in the desktop app with a folder selected.',
+        });
         return;
       }
 
@@ -2602,7 +3397,86 @@ if (isTauri) {
       await saveMeta();
       renderPathFilters();
       renderGrid();
-      if (errors.length) alert(`Some files could not be moved:\n${errors.join('\n')}`);
+      if (errors.length) {
+        await dialogAlert({
+          title: 'Some files could not be moved',
+          message: errors.join('\n'),
+        });
+      }
+    }
+
+    async function renameFile(id) {
+      if (!canModifyFiles()) {
+        await dialogAlert({
+          title: 'Rename unavailable',
+          message: 'Rename is available in the desktop app with a folder selected.',
+        });
+        return;
+      }
+      const file = files.find((f) => f.id === id);
+      if (!file) return;
+
+      let inputValue = file.name;
+      let error = '';
+      for (;;) {
+        const raw = await promptText({
+          title: 'Rename model',
+          label: 'New name',
+          value: inputValue,
+          error,
+          confirmLabel: 'Rename',
+        });
+        if (raw === null) return;
+
+        inputValue = raw.trim();
+        if (!inputValue) {
+          error = 'File name is required.';
+          continue;
+        }
+
+        let newPath;
+        try {
+          newPath = await invoke('rename_stl_file', {
+            root: rootPath,
+            relativePath: id,
+            newName: inputValue,
+          });
+        } catch (err) {
+          error = typeof err === 'string' ? err : err.message || String(err);
+          continue;
+        }
+
+        if (newPath === id) return;
+
+        await migrateFileRecord(id, newPath);
+        const next = files.find((f) => f.id === id);
+        if (next) {
+          next.id = newPath;
+          next.path = newPath;
+          next.name = newPath.split('/').pop();
+          Object.assign(next, normalizeFile(next));
+        }
+        if (selectedIds.has(id)) {
+          selectedIds.delete(id);
+          selectedIds.add(newPath);
+        }
+        if (triageFocusId === id) triageFocusId = newPath;
+        if (openFileId === id) {
+          openFileId = newPath;
+          if (modalTitle) modalTitle.textContent = newPath.split('/').pop();
+        }
+        const card = cardElements.get(id);
+        if (card) {
+          cardElements.delete(id);
+          cardElements.set(newPath, card);
+          card.dataset.id = newPath;
+        }
+
+        await saveMeta();
+        renderPathFilters();
+        renderGrid();
+        return;
+      }
     }
 
     function selectionSharesParent(ids) {
@@ -2613,20 +3487,39 @@ if (isTauri) {
 
     async function createFolderWithItems(ids) {
       if (!canModifyFiles()) {
-        alert('Create folder is available in the desktop app with a folder selected.');
+        await dialogAlert({
+          title: 'Create folder unavailable',
+          message: 'Create folder is available in the desktop app with a folder selected.',
+        });
         return;
       }
       if (!selectionSharesParent(ids)) {
-        alert('Selected models must be in the same folder.');
+        await dialogAlert({
+          title: 'Create folder',
+          message: 'Selected models must be in the same folder.',
+        });
         return;
       }
 
-      const raw = prompt('Folder name:');
-      if (raw === null) return;
-      const name = raw.trim();
-      if (!name) {
-        alert('Folder name is required.');
-        return;
+      let inputValue = '';
+      let error = '';
+      let name = '';
+      for (;;) {
+        const raw = await promptText({
+          title: 'Create folder with items',
+          label: 'Folder name',
+          value: inputValue,
+          error,
+          confirmLabel: 'Create',
+        });
+        if (raw === null) return;
+        inputValue = raw.trim();
+        if (!inputValue) {
+          error = 'Folder name is required.';
+          continue;
+        }
+        name = inputValue;
+        break;
       }
 
       let result;
@@ -2637,7 +3530,10 @@ if (isTauri) {
           folderName: name,
         });
       } catch (err) {
-        alert(typeof err === 'string' ? err : err.message || String(err));
+        await dialogAlert({
+          title: 'Create folder failed',
+          message: typeof err === 'string' ? err : err.message || String(err),
+        });
         return;
       }
 
@@ -2668,13 +3564,34 @@ if (isTauri) {
       await saveMeta();
       renderPathFilters();
       renderGrid();
-      if (errors.length) alert(`Some files could not be moved:\n${errors.join('\n')}`);
+      if (errors.length) {
+        await dialogAlert({
+          title: 'Some files could not be moved',
+          message: errors.join('\n'),
+        });
+      }
     }
 
     async function promptMoveFolder() {
-      const dest = prompt('Move to folder (relative path, empty for root):', '');
+      const dest = await promptText({
+        title: 'Move to folder',
+        label: 'Relative path (leave empty for the library root)',
+        value: '',
+        confirmLabel: 'Move',
+      });
       if (dest === null) return;
       return dest.trim().replace(/^\/+|\/+$/g, '').replace(/\\/g, '/');
+    }
+
+    async function promptTagName() {
+      const raw = await promptText({
+        title: 'Add tag',
+        label: 'Tag name',
+        value: '',
+        confirmLabel: 'Add tag',
+      });
+      if (raw === null) return null;
+      return raw.trim().toLowerCase();
     }
 
     function hideContextMenu() {
@@ -2768,8 +3685,8 @@ if (isTauri) {
       }));
       tagItems.push({
         label: 'Add new tag…',
-        action: () => {
-          const tag = prompt('Tag name:')?.trim().toLowerCase();
+        action: async () => {
+          const tag = await promptTagName();
           if (tag) applyTagToFiles(ids, tag);
         },
       });
@@ -2824,8 +3741,8 @@ if (isTauri) {
           label: 'Assign tag',
           items: tagItems.length > 1 ? tagItems : [{
             label: 'Add new tag…',
-            action: () => {
-              const tag = prompt('Tag name:')?.trim().toLowerCase();
+            action: async () => {
+              const tag = await promptTagName();
               if (tag) applyTagToFiles(ids, tag);
             },
           }],
@@ -2841,6 +3758,13 @@ if (isTauri) {
           label: 'Move to',
           items: moveItems,
         },
+        ...(count === 1
+          ? [{
+              label: 'Rename',
+              disabled: !canModifyFiles(),
+              action: () => renameFile(ids[0]),
+            }]
+          : []),
         {
           label: 'Delete',
           danger: true,
@@ -2858,8 +3782,8 @@ if (isTauri) {
       }));
       tagItems.push({
         label: 'Add new tag…',
-        action: () => {
-          const tag = prompt('Tag name:')?.trim().toLowerCase();
+        action: async () => {
+          const tag = await promptTagName();
           if (tag) addFolderTag(folderKey, groupFiles, tag);
         },
       });
@@ -2889,8 +3813,8 @@ if (isTauri) {
           label: 'Assign tag to all',
           items: tagItems.length > 1 ? tagItems : [{
             label: 'Add new tag…',
-            action: () => {
-              const tag = prompt('Tag name:')?.trim().toLowerCase();
+            action: async () => {
+              const tag = await promptTagName();
               if (tag) addFolderTag(folderKey, groupFiles, tag);
             },
           }],
@@ -3059,6 +3983,7 @@ if (isTauri) {
       const path = watchSettings.watchPath;
       watchFolderPath.textContent = path || 'No watch folder selected';
       watchFolderPath.title = path || '';
+      updateLibraryControls();
       $('pickWatchFolderBtn').disabled = !isTauri;
       $('clearWatchFolderBtn').hidden = !path;
       $('clearWatchFolderBtn').disabled = !isTauri;
@@ -3068,6 +3993,7 @@ if (isTauri) {
         updateWatchStatusUI(false, 'Monitoring is off');
       }
       renderSidebarSettingsUI();
+      refreshTrashStatus();
     }
 
     async function applyWatchSettings() {
@@ -3080,7 +4006,10 @@ if (isTauri) {
         return;
       }
       if (!rootPath) {
-        alert('Choose your main library folder first.');
+        await dialogAlert({
+          title: 'Folder monitoring',
+          message: 'Choose your main library folder first.',
+        });
         updateWatchStatusUI(false, 'Select a library folder to enable monitoring');
         return;
       }
@@ -3093,7 +4022,10 @@ if (isTauri) {
       } catch (err) {
         refreshSettingsUI();
         updateWatchStatusUI(false, 'Failed to start monitoring');
-        alert(typeof err === 'string' ? err : 'Could not start folder watch.');
+        await dialogAlert({
+          title: 'Folder monitoring',
+          message: typeof err === 'string' ? err : 'Could not start folder watch.',
+        });
       }
     }
 
@@ -3134,7 +4066,7 @@ if (isTauri) {
       const selected = await open({
         directory: true,
         multiple: false,
-        title: 'Choose folder to monitor for new STLs',
+        title: 'Choose folder to monitor for new models',
       });
       if (!selected) return;
       watchSettings.watchPath = selected;
@@ -3160,6 +4092,177 @@ if (isTauri) {
       settingsModal.classList.remove('open');
     }
 
+    function openShortcuts() {
+      shortcutsModal?.classList.add('open');
+    }
+
+    function closeShortcuts() {
+      shortcutsModal?.classList.remove('open');
+    }
+
+    function toggleShortcuts() {
+      if (shortcutsModal?.classList.contains('open')) closeShortcuts();
+      else openShortcuts();
+    }
+
+    function showActionToast(message, { actionLabel = '', onAction = null, duration = 2200 } = {}) {
+      const el = $('actionToast');
+      const textEl = $('actionToastText');
+      const actionEl = $('actionToastAction');
+      if (!el || !message) return;
+
+      textEl.textContent = message;
+      const actionable = !!(actionLabel && onAction);
+      el.classList.toggle('has-action', actionable);
+      if (actionable) {
+        actionEl.textContent = actionLabel;
+        actionEl.hidden = false;
+        actionEl.onclick = () => {
+          hideActionToast();
+          onAction();
+        };
+      } else {
+        actionEl.hidden = true;
+        actionEl.onclick = null;
+      }
+
+      el.hidden = false;
+      clearTimeout(actionToastTimer);
+      actionToastTimer = setTimeout(hideActionToast, duration);
+    }
+
+    function hideActionToast() {
+      clearTimeout(actionToastTimer);
+      const el = $('actionToast');
+      if (!el) return;
+      el.hidden = true;
+      el.classList.remove('has-action');
+      const actionEl = $('actionToastAction');
+      if (actionEl) {
+        actionEl.hidden = true;
+        actionEl.onclick = null;
+      }
+    }
+
+    // ── In-app dialogs ────────────────────────────────────────────────────
+    // WKWebView on macOS (which Tauri uses) does not implement the native
+    // alert/confirm/prompt panels, so those calls silently do nothing and
+    // prompt() always returns null. Everything below replaces them with a
+    // single in-app modal.
+    let activeDialogResolve = null;
+    let dialogAcceptValue = null;
+
+    function closeDialog(result) {
+      const resolve = activeDialogResolve;
+      activeDialogResolve = null;
+      $('dialogModal')?.classList.remove('open');
+      if (resolve) resolve(result);
+    }
+
+    /**
+     * Shows the dialog and resolves with the input value when `withInput` is
+     * set, or with an empty string for confirmation dialogs. Resolves with
+     * null when the dialog is cancelled.
+     */
+    function presentDialog({
+      title = 'STL Library',
+      label = '',
+      value = '',
+      message = '',
+      error = '',
+      confirmLabel = 'OK',
+      cancelLabel = 'Cancel',
+      withInput = false,
+      withCancel = true,
+      danger = false,
+      acceptValue,
+    } = {}) {
+      return new Promise((resolve) => {
+        const modalEl = $('dialogModal');
+        const input = $('dialogInput');
+        if (!modalEl || !input) {
+          resolve(null);
+          return;
+        }
+        // Replace any dialog that is already open.
+        if (activeDialogResolve) closeDialog(null);
+
+        const labelEl = $('dialogLabel');
+        $('dialogTitle').textContent = title;
+        labelEl.textContent = label;
+        labelEl.hidden = !(withInput && label);
+        input.hidden = !withInput;
+        input.value = value;
+        const messageEl = $('dialogMessage');
+        messageEl.textContent = message;
+        messageEl.hidden = !message;
+        const errorEl = $('dialogError');
+        errorEl.textContent = error;
+        errorEl.hidden = !error;
+        const cancelBtn = $('dialogCancel');
+        cancelBtn.hidden = !withCancel;
+        cancelBtn.textContent = cancelLabel;
+        const submitBtn = $('dialogSubmit');
+        submitBtn.textContent = confirmLabel;
+        submitBtn.classList.toggle('danger', !!danger);
+
+        dialogAcceptValue = acceptValue === undefined ? null : acceptValue;
+        activeDialogResolve = resolve;
+        modalEl.classList.add('open');
+
+        if (withInput) {
+          input.focus();
+          input.select();
+        } else {
+          submitBtn.focus();
+        }
+      });
+    }
+
+    function promptText(options) {
+      return presentDialog({ ...options, withInput: true });
+    }
+
+    async function dialogAlert({ title = 'STL Library', message = '' } = {}) {
+      await presentDialog({
+        title,
+        message,
+        confirmLabel: 'OK',
+        withCancel: false,
+        acceptValue: '',
+      });
+    }
+
+    async function dialogConfirm({
+      title = 'STL Library',
+      message = '',
+      confirmLabel = 'OK',
+      cancelLabel = 'Cancel',
+      danger = false,
+    } = {}) {
+      const result = await presentDialog({
+        title,
+        message,
+        confirmLabel,
+        cancelLabel,
+        danger,
+        acceptValue: '',
+      });
+      return result !== null;
+    }
+
+    const dialogInput = $('dialogInput');
+    $('dialogForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!activeDialogResolve) return;
+      const value = dialogInput.hidden ? (dialogAcceptValue ?? '') : dialogInput.value;
+      closeDialog(value);
+    });
+    $('dialogCancel')?.addEventListener('click', () => closeDialog(null));
+    $('dialogModal')?.addEventListener('pointerdown', (e) => {
+      if (e.target === $('dialogModal')) closeDialog(null);
+    });
+
     async function saveAllSettings() {
       await saveSidebarLayout();
       applySidebarLayout();
@@ -3167,24 +4270,28 @@ if (isTauri) {
       closeSettings();
     }
 
-    function showImportToast(paths, source) {
+    function importNoticeCopy(paths, source) {
       const count = paths.length;
       const firstName = String(paths[0] || 'Model').split(/[/\\]/).pop() || 'Model';
-      const from3mf = typeof source === 'string' && source.toLowerCase().endsWith('.3mf');
-      if (importToastTitle) {
-        importToastTitle.textContent = from3mf
-          ? '3MF converted'
-          : (count > 1 ? 'STLs imported' : 'STL imported');
-      }
+      const from3mf = is3mfFileName(firstName) || is3mfFileName(source);
       if (count === 1) {
-        importToastText.textContent = from3mf
-          ? `${firstName} converted from ${source}`
-          : `${firstName} was added to your library`;
-      } else {
-        importToastText.textContent = from3mf
-          ? `${count} models converted from ${source}`
-          : `${count} models were added to your library`;
+        return {
+          title: from3mf ? `Imported ${firstName}` : 'STL imported',
+          body: `${firstName} was added to your library`,
+        };
       }
+      return {
+        title: 'Models imported',
+        body: `${count} models were added to your library`,
+      };
+    }
+
+    function showImportToast(paths, source) {
+      const { title, body } = importNoticeCopy(paths, source);
+      if (importToastTitle) {
+        importToastTitle.textContent = title;
+      }
+      importToastText.textContent = body;
       importToast.hidden = false;
       clearTimeout(importToastTimer);
       importToastTimer = setTimeout(() => {
@@ -3258,6 +4365,7 @@ if (isTauri) {
         btn.classList.toggle('active', btn.dataset.category === 'all');
       });
       renderTagFilters();
+      adoptSortPrefsForCurrentView();
 
       const parent = commonParentFolder(targets);
       activePathPrefix = parent; // '' for root files, null would be "all groups" overview with folders
@@ -3302,15 +4410,7 @@ if (isTauri) {
         }
         if (!granted) return;
 
-        const count = paths.length;
-        const firstName = String(paths[0] || 'Model').split(/[/\\]/).pop() || 'Model';
-        const from3mf = typeof source === 'string' && source.toLowerCase().endsWith('.3mf');
-        const title = from3mf
-          ? (count > 1 ? `${count} models from 3MF` : '3MF converted')
-          : (count > 1 ? `${count} STLs imported` : 'STL imported');
-        const body = count === 1
-          ? (from3mf ? `${firstName} converted from ${source}` : `${firstName} was added to your library`)
-          : (from3mf ? `${count} models converted from ${source}` : `${count} models were added to your library`);
+        const { title, body } = importNoticeCopy(paths, source);
 
         // Use the Web Notification API so we can handle clicks on desktop.
         const note = new Notification(title, {
@@ -3358,10 +4458,18 @@ if (isTauri) {
       }, 450);
     }
 
+    function rememberImportTime(relativePath) {
+      const id = String(relativePath || '').replace(/\\/g, '/');
+      if (!id || getMeta(id).importedAt) return;
+      setMetaQuiet(id, { importedAt: Date.now() });
+    }
+
     async function handleStlImported(payload) {
       const raw = payload?.name || '';
       if (!raw) return;
-      queueImportedFile(String(raw).replace(/\\/g, '/'), payload?.source);
+      const path = String(raw).replace(/\\/g, '/');
+      rememberImportTime(path);
+      queueImportedFile(path, payload?.source);
     }
 
     async function initFolderWatch() {
@@ -3373,7 +4481,10 @@ if (isTauri) {
       await listen('stl-import-failed', (event) => {
         const payload = event.payload;
         console.warn('Import failed:', payload);
-        alert(`Could not import ${payload?.name || 'file'}: ${payload?.error || 'Unknown error'}`);
+        dialogAlert({
+          title: 'Import failed',
+          message: `Could not import ${payload?.name || 'file'}: ${payload?.error || 'Unknown error'}`,
+        });
       });
       await loadWatchSettings();
       if (watchSettings.watchPath && rootPath) {
@@ -3406,7 +4517,10 @@ if (isTauri) {
         title: 'Choose STL folder',
       });
       if (!selected) {
-        alert('Choose a library folder to import opened STLs.');
+        await dialogAlert({
+          title: 'Import models',
+          message: 'Choose a library folder to import opened models.',
+        });
         return null;
       }
       rootPath = selected;
@@ -3415,13 +4529,12 @@ if (isTauri) {
       setFolderDisplay(folderLabel(), rootPath);
       emptyState.innerHTML = INITIAL_EMPTY_HTML;
       $('pickFolderBtn2').onclick = pickFolder;
-      rescanBtn.disabled = false;
       await scanAndRender();
       await restartWatchIfEnabled();
       return rootPath;
     }
 
-    async function handleOpenWithPaths(paths) {
+    async function handleOpenWithPaths(paths, { moveSource = true } = {}) {
       const list = [...new Set((paths || []).filter(Boolean))].filter((p) => {
         if (recentOpenKeys.has(p)) return false;
         recentOpenKeys.add(p);
@@ -3430,22 +4543,29 @@ if (isTauri) {
       });
       if (!list.length) return;
       if (handlingOpenPaths) {
-        queuedOpenPaths.push(...list);
+        queuedOpenPaths.push(...list.map((path) => ({ path, moveSource })));
         return;
       }
       handlingOpenPaths = true;
       try {
         const library = await ensureLibraryForOpen();
         if (!library) return;
-        await invoke('import_opened_stls', { paths: list, library });
+        await invoke('import_opened_stls', { paths: list, library, moveSource });
       } catch (err) {
         console.error(err);
-        alert(typeof err === 'string' ? err : (err?.message || 'Could not import opened STL.'));
+        await dialogAlert({
+          title: 'Import failed',
+          message: typeof err === 'string' ? err : (err?.message || 'Could not import opened model.'),
+        });
       } finally {
         handlingOpenPaths = false;
         if (queuedOpenPaths.length) {
-          const next = queuedOpenPaths.splice(0, queuedOpenPaths.length);
-          await handleOpenWithPaths(next);
+          const moveNext = queuedOpenPaths[0].moveSource;
+          const next = [];
+          while (queuedOpenPaths.length && queuedOpenPaths[0].moveSource === moveNext) {
+            next.push(queuedOpenPaths.shift().path);
+          }
+          await handleOpenWithPaths(next, { moveSource: moveNext });
         }
       }
     }
@@ -3460,17 +4580,73 @@ if (isTauri) {
       await handleOpenWithPaths(pending);
     }
 
+    function isOsModelFilePath(p) {
+      return /\.(stl|3mf)$/i.test(String(p || ''));
+    }
+
+    function normalizeOsPath(p) {
+      return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    }
+
+    function isAlreadyInLibrary(filePath, libraryRoot) {
+      if (!libraryRoot) return false;
+      const file = normalizeOsPath(filePath).toLowerCase();
+      const root = normalizeOsPath(libraryRoot).toLowerCase();
+      if (!file || !root) return false;
+      return file === root || file.startsWith(`${root}/`);
+    }
+
+    async function initOsFileDrop() {
+      if (!isTauri) return;
+      const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+      await getCurrentWebview().onDragDropEvent((event) => {
+        if (event.payload?.type !== 'drop') return;
+        const raw = event.payload.paths || [];
+        if (!raw.length) return;
+        const models = raw.filter((p) => isOsModelFilePath(p) && !isAlreadyInLibrary(p, rootPath));
+        if (!models.length) return;
+        handleOpenWithPaths(models, { moveSource: false });
+      });
+    }
+
     // ── Modal detail view ─────────────────────────────────────────────────
+    function showModalPreviewLoading(message = 'Loading preview…') {
+      const el = $('modalPreviewLoading');
+      if (!el) return;
+      const text = el.querySelector('span');
+      if (text) text.textContent = message;
+      el.hidden = false;
+    }
+
+    function hideModalPreviewLoading() {
+      const el = $('modalPreviewLoading');
+      if (el) el.hidden = true;
+    }
+
+    function waitForPaint() {
+      return new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      });
+    }
+
     function stopModalAnim() {
       if (modalAnimId) cancelAnimationFrame(modalAnimId);
       modalAnimId = null;
+      if (modalControls && modalControlsChange) {
+        modalControls.removeEventListener('change', modalControlsChange);
+      }
+      modalControlsChange = null;
       if (modalRenderer) {
         modalRenderer.dispose();
         modalRenderer = null;
       }
       modalViewport.innerHTML = '';
       modalScene = null;
+      modalCamera = null;
       modalControls = null;
+      modalMesh = null;
+      modalGrid = null;
+      modalLights = null;
     }
 
     function getOpenFolderFiles() {
@@ -3494,10 +4670,60 @@ if (isTauri) {
       return !!openFolderKey;
     }
 
+    function isHttpUrl(value) {
+      try {
+        const parsed = new URL(String(value || '').trim());
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }
+
+    function readModalNotesPatch() {
+      return {
+        filament: ($('modalFilament')?.value || '').trim(),
+        layerHeight: ($('modalLayerHeight')?.value || '').trim(),
+        sourceUrl: ($('modalSourceUrl')?.value || '').trim(),
+        notes: ($('modalNotes')?.value || '').trim(),
+      };
+    }
+
+    function updateModalSourceLink() {
+      const btn = $('modalOpenSource');
+      if (!btn) return;
+      btn.hidden = !isHttpUrl($('modalSourceUrl')?.value);
+    }
+
+    function fillModalNotes(meta) {
+      const filament = $('modalFilament');
+      const layerHeight = $('modalLayerHeight');
+      const sourceUrl = $('modalSourceUrl');
+      const notes = $('modalNotes');
+      if (filament) filament.value = meta.filament || '';
+      if (layerHeight) layerHeight.value = meta.layerHeight || '';
+      if (sourceUrl) sourceUrl.value = meta.sourceUrl || '';
+      if (notes) notes.value = meta.notes || '';
+      updateModalSourceLink();
+    }
+
+    function persistModalNotes() {
+      if (!openFileId || openFolderKey || !$('modalFilament')) return;
+      const patch = readModalNotesPatch();
+      const meta = getMeta(openFileId);
+      if (
+        meta.filament === patch.filament
+        && meta.layerHeight === patch.layerHeight
+        && meta.sourceUrl === patch.sourceUrl
+        && meta.notes === patch.notes
+      ) return;
+      setMetaQuiet(openFileId, patch);
+    }
+
     async function openModal(fileId) {
       const file = files.find((f) => f.id === fileId);
       if (!file) return;
 
+      persistModalNotes();
       const token = ++modalLoadToken;
       openFileId = fileId;
       openFolderKey = null;
@@ -3506,77 +4732,100 @@ if (isTauri) {
       const meta = getMeta(fileId);
       modalTitle.textContent = file.name;
       modalCategory.value = meta.category || '';
+      fillModalNotes(meta);
       renderModalTags(meta.tags);
       updateModalPrintActions(fileId);
       updateModalChrome();
       updateModalNavUi();
       modal.classList.add('open');
-
+      showModalPreviewLoading(is3mfFileName(file.name) ? 'Loading 3MF preview…' : 'Loading preview…');
       stopModalAnim();
+      await waitForPaint();
+      if (token !== modalLoadToken) return;
 
       const w = modalViewport.clientWidth || 800;
       const h = modalViewport.clientHeight || 500;
 
+      const style = getPreviewStyle();
       modalScene = new THREE.Scene();
-      modalScene.background = new THREE.Color(getPreviewBackground());
+      modalScene.background = new THREE.Color(style.background);
 
       const camera = new THREE.PerspectiveCamera(45, w / h, 0.01, 10000);
-      modalRenderer = new THREE.WebGLRenderer({ antialias: true });
-      modalRenderer.setSize(w, h);
-      modalRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      modalViewport.appendChild(modalRenderer.domElement);
-
-      modalScene.add(new THREE.AmbientLight(0xffffff, 0.5));
-      const key = new THREE.DirectionalLight(0xffffff, 0.9);
-      key.position.set(6, 10, 8);
-      modalScene.add(key);
-      const fill = new THREE.DirectionalLight(0x6688cc, 0.4);
-      fill.position.set(-5, 3, -4);
-      modalScene.add(fill);
-
-      modalControls = new OrbitControls(camera, modalRenderer.domElement);
-      modalControls.enableDamping = true;
+      modalCamera = camera;
 
       try {
-        const buffer = await loadSTLArrayBuffer(file);
+        const buffer = await loadSTLArrayBuffer(file, PREVIEW_TRIANGLES_MODAL);
+        if (token !== modalLoadToken) return;
+        showModalPreviewLoading('Rendering…');
+        await waitForPaint();
         if (token !== modalLoadToken) return;
         const loader = new STLLoader();
         const geometry = loader.parse(buffer);
-        geometry.computeVertexNormals();
+        const triCount = (geometry.attributes.position?.count || 0) / 3;
+        const heavy = triCount > 120_000;
+        if (!heavy) geometry.computeVertexNormals();
         geometry.center();
 
-        const mesh = new THREE.Mesh(
-          geometry,
-          new THREE.MeshStandardMaterial({ color: 0x6c9eff, metalness: 0.2, roughness: 0.5 })
-        );
-        modalScene.add(mesh);
+        modalViewport.innerHTML = '';
+        modalRenderer = new THREE.WebGLRenderer({ antialias: !heavy, alpha: false });
+        modalRenderer.setClearColor(style.background, 1);
+        modalRenderer.setSize(w, h);
+        modalRenderer.setPixelRatio(heavy ? 1 : Math.min(window.devicePixelRatio, 2));
+        modalViewport.appendChild(modalRenderer.domElement);
 
-        const gridHelper = new THREE.GridHelper(200, 20, 0x2e3344, 0x1e2230);
-        modalScene.add(gridHelper);
+        modalLights = applyPreviewLights(modalScene, style);
 
-        const center = fitCamera(camera, mesh);
+        modalControls = new OrbitControls(camera, modalRenderer.domElement);
+        modalControls.enableDamping = !heavy;
+
+        const material = previewMaterial(style);
+        if (is3mfFileName(file.name)) material.side = THREE.DoubleSide;
+        if (heavy) {
+          material.flatShading = true;
+          material.needsUpdate = true;
+        }
+        modalMesh = new THREE.Mesh(geometry, material);
+        modalScene.add(modalMesh);
+        modalGrid = replacePreviewGrid(modalScene, style);
+
+        const center = fitCamera(camera, modalMesh);
         modalControls.target.copy(center);
 
-        function animate() {
-          if (token !== modalLoadToken) return;
-          modalAnimId = requestAnimationFrame(animate);
-          modalControls.update();
+        const renderOnce = () => {
+          if (token !== modalLoadToken || !modalRenderer) return;
           modalRenderer.render(modalScene, camera);
+        };
+
+        if (heavy) {
+          modalControlsChange = renderOnce;
+          modalControls.addEventListener('change', renderOnce);
+          renderOnce();
+        } else {
+          function animate() {
+            if (token !== modalLoadToken) return;
+            modalAnimId = requestAnimationFrame(animate);
+            modalControls.update();
+            modalRenderer.render(modalScene, camera);
+          }
+          animate();
         }
-        animate();
+        hideModalPreviewLoading();
       } catch (err) {
         if (token !== modalLoadToken) return;
+        hideModalPreviewLoading();
         modalViewport.innerHTML = `<p style="padding:2rem;color:#ffb4b4">Failed to load: ${err.message}</p>`;
       }
     }
 
     async function openFolderModal(group) {
+      persistModalNotes();
       const token = ++modalLoadToken;
       openFileId = null;
       openFolderKey = group.key;
       openFolderFiles = group.files;
 
       modalTitle.textContent = group.label || group.key;
+      hideModalPreviewLoading();
       stopModalAnim();
 
       const cats = new Set(group.files.map((f) => getMeta(f.id).category || ''));
@@ -3647,6 +4896,8 @@ if (isTauri) {
       if (openFolderBtn) openFolderBtn.hidden = !isFolderModal();
       if (bambuBtn) bambuBtn.hidden = hideSlicer;
       if (prusaBtn) prusaBtn.hidden = hideSlicer;
+      const notesBlock = $('modalNotesBlock');
+      if (notesBlock) notesBlock.hidden = isFolderModal();
       modalTagInput.placeholder = isFolderModal() ? 'Tag all models…' : 'Add tag…';
     }
 
@@ -3722,6 +4973,7 @@ if (isTauri) {
     function openPreviewFromSelection() {
       if (modal.classList.contains('open')) return false;
       if (settingsModal.classList.contains('open')) return false;
+      if (shortcutsModal?.classList.contains('open')) return false;
 
       // Prefer a selected folder card if one is selected
       const selectedFolder = [...grid.querySelectorAll('.card.folder-card.selected')][0];
@@ -3779,6 +5031,19 @@ if (isTauri) {
       });
     }
 
+    function updateModalPrintHistory(fileId) {
+      const el = $('modalPrintHistory');
+      if (!el) return;
+      if (!fileId || isFolderModal()) {
+        el.hidden = true;
+        el.textContent = '';
+        return;
+      }
+      const text = formatPrintHistory(getMeta(fileId));
+      el.textContent = text;
+      el.hidden = !text;
+    }
+
     function updateModalPrintActions(fileId) {
       const todoBtn = $('modalToggleTodo');
       const spareBtn = $('modalToggleSpare');
@@ -3792,6 +5057,7 @@ if (isTauri) {
         spareBtn.textContent = allSpare ? 'Remove all from spare list' : 'Add all to spare list';
         doneBtn.hidden = !anyTodo;
         doneBtn.textContent = 'Mark all printed ✓';
+        updateModalPrintHistory(null);
         return;
       }
       const onTodo = isTodoItem(fileId);
@@ -3800,10 +5066,13 @@ if (isTauri) {
       spareBtn.textContent = onSpare ? 'Remove from spare list' : 'Add to spare list';
       doneBtn.textContent = 'Mark printed ✓';
       doneBtn.hidden = !onTodo;
+      updateModalPrintHistory(fileId);
     }
 
     function closeModal() {
+      persistModalNotes();
       modalLoadToken += 1;
+      hideModalPreviewLoading();
       modal.classList.remove('open');
       stopModalAnim();
       openFileId = null;
@@ -3821,7 +5090,10 @@ if (isTauri) {
         await invoke(command, { root: rootPath, relativePaths });
       } catch (err) {
         console.error(err);
-        alert(typeof err === 'string' ? err : `Could not open ${label}.`);
+        await dialogAlert({
+          title: 'Could not open',
+          message: typeof err === 'string' ? err : `Could not open ${label}.`,
+        });
       }
     }
 
@@ -3843,7 +5115,10 @@ if (isTauri) {
         await invoke('reveal_in_file_manager', { root: rootPath, relativePath: file.path });
       } catch (err) {
         console.error(err);
-        alert(typeof err === 'string' ? err : 'Could not open Finder.');
+        await dialogAlert({
+          title: 'Could not open Finder',
+          message: typeof err === 'string' ? err : 'Could not open Finder.',
+        });
       }
     }
 
@@ -3856,7 +5131,10 @@ if (isTauri) {
         });
       } catch (err) {
         console.error(err);
-        alert(typeof err === 'string' ? err : 'Could not open Finder.');
+        await dialogAlert({
+          title: 'Could not open Finder',
+          message: typeof err === 'string' ? err : 'Could not open Finder.',
+        });
       }
     }
 
@@ -3865,8 +5143,9 @@ if (isTauri) {
       const btn = $('sidebarToggle');
       if (btn) {
         btn.setAttribute('aria-pressed', sidebarCollapsed ? 'true' : 'false');
-        btn.title = sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar';
-        btn.textContent = sidebarCollapsed ? '☰' : '◀';
+        const label = sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar';
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
       }
     }
 
@@ -3922,13 +5201,25 @@ if (isTauri) {
 
     $('backToFoldersBtn').onclick = goUpFolder;
 
+    syncSortControls();
+
     const sortSelect = $('sortSelect');
-    if (sortSelect) {
-      sortSelect.value = sortMode;
-      sortSelect.addEventListener('change', (e) => setSortMode(e.target.value));
-      // Keep marquee / drag from swallowing the native dropdown open.
-      sortSelect.addEventListener('mousedown', (e) => e.stopPropagation());
-      sortSelect.addEventListener('pointerdown', (e) => e.stopPropagation());
+    sortSelect?.addEventListener('change', (e) => setSortMode(e.target.value));
+    const foldersOnTopEl = $('foldersOnTop');
+    foldersOnTopEl?.addEventListener('change', (e) => setFoldersOnTop(e.target.checked));
+    // Keep marquee / drag from swallowing native sort controls.
+    for (const el of [sortSelect, foldersOnTopEl]) {
+      el?.addEventListener('mousedown', (e) => e.stopPropagation());
+      el?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    }
+
+    const viewToggle = $('viewToggle');
+    updateViewToggle();
+    if (viewToggle) {
+      $('viewGridBtn').addEventListener('click', () => setViewMode('grid'));
+      $('viewListBtn').addEventListener('click', () => setViewMode('list'));
+      viewToggle.addEventListener('mousedown', (e) => e.stopPropagation());
+      viewToggle.addEventListener('pointerdown', (e) => e.stopPropagation());
     }
 
     const searchEl = $('searchInput');
@@ -3937,10 +5228,19 @@ if (isTauri) {
 
     $('sidebarToggle').onclick = toggleSidebarCollapsed;
     $('settingsBtn').onclick = openSettings;
+    $('viewShortcutsBtn')?.addEventListener('click', () => {
+      closeSettings();
+      openShortcuts();
+    });
+    $('closeShortcuts')?.addEventListener('click', closeShortcuts);
+    shortcutsModal?.addEventListener('click', (e) => {
+      if (e.target === shortcutsModal) closeShortcuts();
+    });
     $('closeSettings').onclick = closeSettings;
     settingsModal.onclick = (e) => { if (e.target === settingsModal) closeSettings(); };
     $('pickWatchFolderBtn').onclick = pickWatchFolder;
     $('clearWatchFolderBtn').onclick = clearWatchFolder;
+    $('emptyTrashBtn').onclick = emptyTrash;
     $('saveSettingsBtn').onclick = saveAllSettings;
 
     importToast?.addEventListener('click', () => {
@@ -3953,9 +5253,9 @@ if (isTauri) {
       }
     });
 
-    pickFolderBtn.onclick = pickFolder;
+    $('changeLibraryBtn')?.addEventListener('click', pickFolder);
+    $('rescanLibraryBtn')?.addEventListener('click', () => scanAndRender());
     pickFolderBtn2.onclick = pickFolder;
-    rescanBtn.onclick = scanAndRender;
     $('closeModal').onclick = closeModal;
     modal.onclick = (e) => { if (e.target === modal) closeModal(); };
 
@@ -3978,6 +5278,19 @@ if (isTauri) {
       if (isFolderModal()) updateModalPrintActions(null);
       else updateModalPrintActions(openFileId);
     };
+
+    ['modalFilament', 'modalLayerHeight', 'modalSourceUrl', 'modalNotes'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('change', persistModalNotes);
+      el.addEventListener('blur', persistModalNotes);
+    });
+    $('modalSourceUrl')?.addEventListener('input', updateModalSourceLink);
+    $('modalOpenSource')?.addEventListener('click', () => {
+      const url = ($('modalSourceUrl')?.value || '').trim();
+      if (!isHttpUrl(url)) return;
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
 
     $('modalToggleTodo').onclick = () => {
       const ids = getModalTargetIds();
@@ -4083,13 +5396,33 @@ if (isTauri) {
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        if (!contextMenu.hidden) hideContextMenu();
+        if (activeDialogResolve) closeDialog(null);
+        else if (!contextMenu.hidden) hideContextMenu();
+        else if (shortcutsModal?.classList.contains('open')) closeShortcuts();
         else if (settingsModal.classList.contains('open')) closeSettings();
         else if (modal.classList.contains('open')) closeModal();
         else clearSelection();
         return;
       }
       if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+
+      // Cmd/Ctrl+Z restores the most recent deletion while it is still in the trash.
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        if (lastTrashBatch?.length) {
+          e.preventDefault();
+          const entries = lastTrashBatch;
+          lastTrashBatch = null;
+          hideActionToast();
+          restoreTrashBatch(entries);
+        }
+        return;
+      }
+
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        toggleShortcuts();
+        return;
+      }
 
       if (modal.classList.contains('open')) {
         if (e.key === 'ArrowLeft') {
@@ -4104,6 +5437,8 @@ if (isTauri) {
         }
         return;
       }
+
+      if (handleInboxTriageKey(e)) return;
 
       if (e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter') {
         if (openPreviewFromSelection()) {
@@ -4135,19 +5470,25 @@ if (isTauri) {
     async function initTitlebar() {
       if (!isTauri) return;
       document.body.classList.add('tauri');
-      const controls = $('windowControls');
-      controls.hidden = false;
-
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       const win = getCurrentWindow();
-      $('winClose').onclick = () => win.close();
-      $('winMinimize').onclick = () => win.minimize();
-      $('winMaximize').onclick = () => win.toggleMaximize();
+
+      // macOS draws the real window border and traffic lights.
+      const isMac = /Mac/.test(navigator.platform) || /Macintosh/.test(navigator.userAgent);
+      if (isMac) {
+        document.body.classList.add('native-frame');
+      } else {
+        const controls = $('windowControls');
+        controls.hidden = false;
+        $('winClose').onclick = () => win.close();
+        $('winMinimize').onclick = () => win.minimize();
+        $('winMaximize').onclick = () => win.toggleMaximize();
+      }
 
       // Manual drag/maximize: CSS -webkit-app-region:drag swallows dblclick,
       // and data-tauri-drag-region alone was unreliable here.
-      const titlebar = $('titlebarMain');
-      titlebar?.addEventListener('mousedown', (e) => {
+      const header = document.querySelector('header');
+      header?.addEventListener('mousedown', (e) => {
         if (e.buttons !== 1) return;
         if (e.target.closest('button, input, a, .header-actions, .window-controls')) {
           return;
@@ -4170,8 +5511,8 @@ if (isTauri) {
         db = await openDB();
         thumbPool = createThumbnailPool({
           size: THUMB_SIZE,
-          loadBuffer: loadSTLArrayBuffer,
-          getBackground: getPreviewBackground,
+          loadBuffer: (file) => loadSTLArrayBuffer(file, PREVIEW_TRIANGLES_THUMB),
+          getPreviewStyle,
           getCached: (id) => dbGet('thumbnails', thumbCacheKey(id)),
           setCached: (id, dataUrl) => dbSet('thumbnails', thumbCacheKey(id), dataUrl),
         });
@@ -4184,6 +5525,7 @@ if (isTauri) {
         await tryRestoreFolder();
         await initFolderWatch();
         await initOpenWithHandler();
+        await initOsFileDrop();
       } catch (err) {
         console.error('Startup failed:', err);
         const text = $('appLoadingText');

@@ -56,7 +56,7 @@ writeFileSync(join(publicDir, 'apple-touch-icon.png'), await sharpResize(master1
 writeFileSync(join(publicDir, 'favicon.ico'), png2icons.createICO(await sharpResize(master1024, 256), png2icons.BICUBIC, 0, false, true));
 
 console.log(
-  `Icons synced with squircle mask (orikome/squircle-image-converter, intensity ${SQUIRCLE_INTENSITY}).`,
+  `Icons synced with squircle mask, inset to the macOS icon grid (intensity ${SQUIRCLE_INTENSITY}).`,
 );
 
 async function sharpResize(buffer, size) {

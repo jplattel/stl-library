@@ -10,6 +10,7 @@
     "icons:sync": "node scripts/sync-icons.mjs",
     "icons:validate": "node scripts/validate-icons.mjs",
     "pretauri": "node scripts/ensure-tauri-cli.mjs",
+    "tauri:clean": "node scripts/clean-tauri-target.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -34,7 +34,7 @@ function isVisibleInViewport(el) {
     && rect.right > 0 && rect.left < window.innerWidth;
 }
 
-export function createThumbnailPool({ size, loadBuffer, getCached, setCached, getBackground }) {
+export function createThumbnailPool({ size, loadBuffer, getCached, setCached, getPreviewStyle }) {
   const workerCount = Math.min(4, navigator.hardwareConcurrency || 2);
   const idleWorkers = [];
   const waitQueue = [];
@@ -46,19 +46,9 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
   let observer = null;
   let currentFileById = new Map();
 
-  function resolveBackground() {
-    const bg = typeof getBackground === 'function' ? getBackground() : getBackground;
-    return typeof bg === 'number' ? bg : 0x141824;
-  }
-
-  function clearCanvasReady() {
-    for (const canvas of canvasById.values()) {
-      if (canvas) delete canvas.dataset.thumbReady;
-    }
-    document.querySelectorAll('canvas[data-thumb-ready], .card-preview canvas, .folder-mini-preview canvas')
-      .forEach((canvas) => {
-        delete canvas.dataset.thumbReady;
-      });
+  function resolvePreviewStyle() {
+    const style = typeof getPreviewStyle === 'function' ? getPreviewStyle() : getPreviewStyle;
+    return style ?? { background: 0x0b0d14 };
   }
 
   function finishJob(id) {
@@ -73,8 +63,9 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           const observeEl = entry.target;
-          const canvas = observeEl.querySelector?.('canvas[data-thumb-id]')
-            || observeEl.querySelector?.('canvas');
+          const canvas = observeEl.matches?.('canvas')
+            ? observeEl
+            : observeEl.querySelector?.('canvas[data-thumb-id]') || observeEl.querySelector?.('canvas');
           const id = canvas?.dataset.thumbId || observeEl.dataset.id;
           if (!id) continue;
           const file = currentFileById.get(id);
@@ -88,8 +79,10 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
     );
   }
 
-  async function applyCached(id, canvas) {
-    if (canvas.dataset.thumbReady === '1') {
+  async function applyCached(id, canvas, force = false) {
+    if (force) {
+      delete canvas.dataset.thumbReady;
+    } else if (canvas.dataset.thumbReady === '1') {
       setLoading(canvas, false);
       return true;
     }
@@ -114,13 +107,15 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
     }
     const canvas = gridEl.querySelector(`canvas[data-thumb-id="${CSS.escape(fileId)}"]`);
     if (canvas) {
-      const observeEl = canvas.closest('.folder-card') || canvas.parentElement || canvas;
+      const observeEl = canvas.closest('.folder-mini-preview, .folder-card')
+        || canvas.parentElement
+        || canvas;
       return { canvas, observeEl };
     }
     return null;
   }
 
-  async function registerCards(gridEl, files) {
+  function collectThumbItems(gridEl, files) {
     currentFileById = new Map(files.map((f) => [f.id, f]));
     ensureObserver();
 
@@ -128,31 +123,33 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
     for (const file of files) {
       const target = findCanvasTarget(gridEl, file.id);
       if (!target) continue;
-      const { canvas, observeEl } = target;
-      canvasById.set(file.id, canvas);
+      canvasById.set(file.id, target.canvas);
       items.push({
         file,
-        canvas,
-        observeEl,
-        visible: isVisibleInViewport(observeEl),
+        canvas: target.canvas,
+        observeEl: target.observeEl,
+        visible: isVisibleInViewport(target.observeEl),
       });
     }
-
     // Paint visible cards first so view switches feel responsive.
     items.sort((a, b) => Number(b.visible) - Number(a.visible));
+    return items;
+  }
 
+  function scheduleOrObserve(item) {
+    if (item.visible) schedule(item.file.id, item.file, item.canvas, 'high');
+    else observer.observe(item.observeEl);
+  }
+
+  async function registerCards(gridEl, files) {
+    const items = collectThumbItems(gridEl, files);
     const concurrency = Math.min(10, Math.max(1, items.length));
     let cursor = 0;
     async function worker() {
       while (cursor < items.length) {
-        const idx = cursor++;
-        const { file, canvas, observeEl, visible } = items[idx];
-        if (await applyCached(file.id, canvas)) continue;
-        if (visible) {
-          schedule(file.id, file, canvas, 'high');
-        } else {
-          observer.observe(observeEl);
-        }
+        const item = items[cursor++];
+        if (await applyCached(item.file.id, item.canvas)) continue;
+        scheduleOrObserve(item);
       }
     }
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
@@ -212,7 +209,8 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
           buffer: job.buffer,
           size,
           gen: job.gen,
-          background: resolveBackground(),
+          style: resolvePreviewStyle(),
+          doubleSide: /\.3mf$/i.test(job.fileName || ''),
         },
         [job.buffer],
       );
@@ -247,7 +245,12 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
         return;
       }
 
-      const job = { id, buffer, gen };
+      const job = {
+        id,
+        buffer,
+        gen,
+        fileName: file?.name || file?.path || id,
+      };
       if (priority === 'high') {
         waitQueue.unshift(job);
       } else {
@@ -321,19 +324,37 @@ export function createThumbnailPool({ size, loadBuffer, getCached, setCached, ge
     observer = null;
   }
 
-  function invalidateForTheme() {
-    clearCanvasReady();
-    reset();
-  }
-
   function refresh(gridEl, files) {
     registerCards(gridEl, files);
-    scheduleBackground(new Map(files.map((f) => [f.id, f])));
+    scheduleBackground(currentFileById);
+  }
+
+  async function refreshForTheme(gridEl, files) {
+    reset();
+    const gen = generation;
+    const items = collectThumbItems(gridEl, files);
+    const batchSize = 6;
+
+    for (let i = 0; i < items.length; i += batchSize) {
+      if (gen !== generation) return;
+      await Promise.all(items.slice(i, i + batchSize).map(async (item) => {
+        if (gen !== generation) return;
+        if (await applyCached(item.file.id, item.canvas, true)) return;
+        if (gen !== generation) return;
+        scheduleOrObserve(item);
+      }));
+      if (i + batchSize < items.length) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    }
+
+    if (gen !== generation) return;
+    scheduleBackground(currentFileById);
   }
 
   function observeNew(gridEl, files) {
     registerCards(gridEl, files);
   }
 
-  return { reset, refresh, observeNew, schedule, invalidateForTheme };
+  return { reset, refresh, refreshForTheme, observeNew, schedule };
 }
